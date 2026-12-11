@@ -54,6 +54,8 @@ impl ToolSet {
         Self { found }
     }
 
+    /// Any executable in `dirs`, with no ownership check: for tests.
+    #[cfg(test)]
     pub fn detect_in(dirs: &[PathBuf], names: &[&str]) -> Self {
         let found = names.iter().filter_map(|n| find_in(dirs, n).map(|p| ((*n).to_string(), p))).collect();
         Self { found }
@@ -68,6 +70,7 @@ impl ToolSet {
     }
 }
 
+#[cfg(test)]
 fn find_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     dirs.iter()
