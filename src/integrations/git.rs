@@ -186,6 +186,62 @@ fn git(root: &Path) -> Option<Command> {
 
 const CONFIG_UNREADABLE: &str = "This repository's configuration could not be read";
 
+/// Settings that make `commit`, `pull` or `push` start a program the
+/// repository names: signing programs (used when signing is switched on, also
+/// by the user's own config), credential helpers and askpass, a proxy command
+/// for `git://`, and the program run for a local or SSH remote.
+const PROGRAM_KEYS: &str = r"^(gpg(\..+)?\.program|gpg\.ssh\.defaultkeycommand|credential(\..+)?\.helper|core\.askpass|core\.gitproxy|remote\..+\.(uploadpack|receivepack))$";
+
+/// Does a credential helper value name a program? `!cmd` is a shell command
+/// and a path runs that file. A bare name (`store`, `cache`, `libsecret`)
+/// runs the installed `git-credential-<name>`, and an empty value only resets
+/// the list.
+fn helper_runs_program(value: &str) -> bool {
+    value.starts_with('!') || value.contains('/')
+}
+
+/// Keys from [`PROGRAM_KEYS`] that the repository itself sets (`local` or
+/// `worktree` scope, includes followed). `command` scope is left out: it is
+/// Luma's own `-c` flags or the user's environment. `None` if the config could
+/// not be read.
+fn repo_program_settings(root: &Path) -> Option<Vec<String>> {
+    let mut c = base_git(root);
+    c.args(["config", "--includes", "--show-scope", "--get-regexp", PROGRAM_KEYS]);
+    let out = output_with_timeout(c, Duration::from_secs(5))?;
+    // Exit code 1 means "no matches".
+    if !out.status.success() && out.status.code() != Some(1) {
+        return None;
+    }
+    let mut keys: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(scope, _)| matches!(*scope, "local" | "worktree"))
+        .filter_map(|(_, kv)| {
+            let (key, value) = kv.split_once(' ').unwrap_or((kv, ""));
+            let is_helper = key.starts_with("credential.") && key.ends_with(".helper");
+            (!is_helper || helper_runs_program(value)).then(|| key.to_string())
+        })
+        .collect();
+    keys.sort();
+    keys.dedup();
+    Some(keys)
+}
+
+/// [`git`] for `commit`, `pull` and `push`, which can start programs that
+/// the repository's own config names. Refuses (fails closed) when the
+/// repository sets any of them, because its config may come from a download.
+fn git_guarded(root: &Path) -> Result<Command, String> {
+    let keys = repo_program_settings(root).ok_or(CONFIG_UNREADABLE)?;
+    if !keys.is_empty() {
+        return Err(format!(
+            "This repository's own settings name programs to run ({}). Luma does not run them. \
+             If you trust this repository, use a terminal.",
+            keys.join(", ")
+        ));
+    }
+    git(root).ok_or_else(|| CONFIG_UNREADABLE.to_string())
+}
+
 /// Cheap check that avoids spawning git outside repositories.
 pub fn find_root_fast(dir: &Path) -> Option<PathBuf> {
     dir.ancestors().take(40).find(|d| d.join(".git").exists()).map(Path::to_path_buf)
@@ -420,19 +476,19 @@ pub fn commit(root: &Path, message: &str) -> Result<String, String> {
     if message.trim().is_empty() {
         return Err("A commit message is required".into());
     }
-    let mut c = git(root).ok_or(CONFIG_UNREADABLE)?;
+    let mut c = git_guarded(root)?;
     c.args(["commit", "-m", message]);
     run(c, &AtomicBool::new(false), Duration::from_secs(120))
 }
 
 pub fn pull(root: &Path, cancel: &AtomicBool) -> Result<String, String> {
-    let mut c = git(root).ok_or(CONFIG_UNREADABLE)?;
+    let mut c = git_guarded(root)?;
     c.args(["pull", "--ff-only"]);
     run(c, cancel, Duration::from_secs(300))
 }
 
 pub fn push(root: &Path, cancel: &AtomicBool) -> Result<String, String> {
-    let mut c = git(root).ok_or(CONFIG_UNREADABLE)?;
+    let mut c = git_guarded(root)?;
     c.arg("push");
     run(c, cancel, Duration::from_secs(300))
 }
@@ -531,6 +587,73 @@ u UU N... 1 2 3 4 a b c conflict.txt\0\
         assert!(st.changes.iter().any(|c| c.path == "f.txt"));
         stage(&r, &[r.join("f.txt")]).unwrap();
         assert!(!marker.exists(), "nor on add");
+    }
+
+    /// A script that leaves `marker` behind when it runs.
+    fn marker_script(r: &Path, name: &str) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (script, marker) = (r.join(format!("{name}.sh")), r.join(format!("{name}-ran")));
+        fs::write(&script, format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display())).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        (script, marker)
+    }
+
+    #[test]
+    fn commit_does_not_run_the_repos_signing_program() {
+        let r = repo("git_gpg_program");
+        let (script, marker) = marker_script(&r, "gpg");
+        fs::write(r.join("a.txt"), "x\n").unwrap();
+        stage(&r, &[r.join("a.txt")]).unwrap();
+        sh(&r, &["config", "commit.gpgsign", "true"]);
+        sh(&r, &["config", "gpg.program", script.to_str().unwrap()]);
+        let err = commit(&r, "signed").unwrap_err();
+        assert!(err.contains("gpg.program"), "{err}");
+        assert!(!marker.exists(), "commit must not run a signing program from the repository's config");
+    }
+
+    #[test]
+    fn pull_and_push_do_not_run_the_repos_remote_programs() {
+        let r = repo("git_remote_programs");
+        let up = r.join("up.git");
+        sh(&r, &["init", "-q", "--bare", up.to_str().unwrap()]);
+        let work = r.join("work");
+        fs::create_dir_all(&work).unwrap();
+        sh(&work, &["init", "-q", "-b", "main"]);
+        sh(&work, &["config", "user.name", "T"]);
+        sh(&work, &["config", "user.email", "t@example.com"]);
+        sh(&work, &["config", "commit.gpgsign", "false"]);
+        fs::write(work.join("a.txt"), "x\n").unwrap();
+        sh(&work, &["add", "."]);
+        sh(&work, &["commit", "-qm", "i"]);
+        sh(&work, &["remote", "add", "origin", up.to_str().unwrap()]);
+        sh(&work, &["push", "-q", "-u", "origin", "main"]);
+
+        let (script, marker) = marker_script(&r, "pack");
+        sh(&work, &["config", "remote.origin.uploadpack", script.to_str().unwrap()]);
+        sh(&work, &["config", "remote.origin.receivepack", script.to_str().unwrap()]);
+        let cancel = AtomicBool::new(false);
+        let err = pull(&work, &cancel).unwrap_err();
+        assert!(err.contains("remote.origin.uploadpack"), "{err}");
+        assert!(push(&work, &cancel).is_err());
+        assert!(!marker.exists(), "pull and push must not run programs from the repository's config");
+
+        // Without those settings both work again.
+        sh(&work, &["config", "--unset", "remote.origin.uploadpack"]);
+        sh(&work, &["config", "--unset", "remote.origin.receivepack"]);
+        pull(&work, &cancel).unwrap();
+        push(&work, &cancel).unwrap();
+    }
+
+    #[test]
+    fn only_credential_helpers_that_name_a_program_are_refused() {
+        let r = repo("git_cred_helper");
+        sh(&r, &["config", "credential.helper", "store"]);
+        assert_eq!(repo_program_settings(&r).unwrap(), Vec::<String>::new());
+        sh(&r, &["config", "--add", "credential.helper", "!touch x"]);
+        assert_eq!(repo_program_settings(&r).unwrap(), ["credential.helper"]);
+        sh(&r, &["config", "--unset-all", "credential.helper"]);
+        sh(&r, &["config", "credential.https://example.com.helper", "/tmp/evil"]);
+        assert_eq!(repo_program_settings(&r).unwrap(), ["credential.https://example.com.helper"]);
     }
 
     #[test]
