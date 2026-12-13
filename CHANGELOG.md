@@ -4,6 +4,11 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.6.0] - 2026-12-13
+
+- Quick Look shows PDFs page by page. Pages are drawn by poppler-utils (`pdftoppm`) as they scroll into view and released when far away, so long documents stay light; the first 300 pages are shown. Password-protected PDFs say so.
+- Quick Look also shows Word, Excel, PowerPoint, OpenDocument and RTF files as pages when LibreOffice is installed. Each is turned into a PDF once, with a separate LibreOffice profile that has macros and linked content turned off, and kept in `~/.cache/luma/documents` (the 40 most recent). Without LibreOffice, Word and Writer documents show their text.
+
 ## [0.5.1] - 2026-11-23
 
 - **Fixed:** previewing an MP3 could crash Luma (in Quick Look, the preview panel and the gallery). GTK's media backend plays through GStreamer's `playbin3`, whose decodebin3 aborts on MP3 streams when they are seeked or restarted (GStreamer 1.28). Audio now plays on Luma's own `playbin` pipeline, which never reaches that code.

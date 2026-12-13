@@ -7,6 +7,7 @@
 //!   video  the video, edge to edge on black, sized to its aspect ratio
 //!   audio  a compact player with the cover art (see `audio_player`)
 //!   text   a readable document column
+//!   document  the pages of a PDF or office document, one under another
 //!   archive its contents as a tree, with file and folder totals
 //!   other  the file's icon or thumbnail with its name, kind and size
 //! A floating bar with the name, Open and Close sits on top; over images and
@@ -24,9 +25,11 @@ use std::{
 
 use crate::application::icons::themed;
 use crate::core::filesystem::{human_size, is_dir};
+use crate::services::document::{self, DocError};
 use crate::services::thumbnail;
 use crate::ui::archive_preview::ArchivePreview;
 use crate::ui::audio_player::AudioPlayer;
+use crate::ui::document_preview::DocumentPreview;
 use crate::ui::preview::{Target, count_children, is_textual, read_head, render_markdown};
 
 type StepFn = Rc<dyn Fn(i32)>;
@@ -50,6 +53,7 @@ enum Kind {
     Video,
     Audio,
     Text,
+    Document,
     Archive,
     Info,
 }
@@ -61,6 +65,7 @@ impl Kind {
             Kind::Video => "video",
             Kind::Audio => "audio",
             Kind::Text => "text",
+            Kind::Document => "document",
             Kind::Archive => "archive",
             Kind::Info => "info",
         }
@@ -80,6 +85,29 @@ fn fit(w: i32, h: i32) -> (i32, i32) {
     let s = (MAX_W as f64 / w as f64).min(MAX_H as f64 / h as f64).min(1.0);
     let (w, h) = ((w as f64 * s).round() as i32, (h as f64 * s).round() as i32);
     (w.max(MIN_W), h.max(MIN_H))
+}
+
+/// Window size for a document whose first page is `(w, h)` points: one page
+/// across, a portrait page about as tall as the window allows.
+fn document_window((w, h): (f64, f64)) -> (i32, i32) {
+    let ratio = if w > 0.0 && h > 0.0 { h / w } else { 1.414 };
+    let column = if ratio < 1.0 { 900.0 } else { 640.0 };
+    // The page column's margins: 24 at the sides, 64 above (under the bar) and 24 below.
+    let (win_w, win_h) = ((column + 48.0) as i32, (column * ratio + 88.0).round() as i32);
+    (win_w.min(MAX_W), win_h.clamp(MIN_H, MAX_H))
+}
+
+/// The line the info card shows when a document can't be previewed.
+fn document_problem(e: &DocError) -> Option<String> {
+    match e {
+        DocError::Cancelled => None,
+        DocError::Missing(_) | DocError::Locked => {
+            let s = e.to_string();
+            let mut c = s.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect())
+        }
+        DocError::Failed(m) => Some(format!("Can't preview: {m}")),
+    }
 }
 
 pub struct QuickLook {
@@ -103,6 +131,7 @@ pub struct QuickLook {
     info_kind: gtk::Label,
     info_detail: gtk::Label,
     archive: Rc<ArchivePreview>,
+    document: Rc<DocumentPreview>,
     // chrome
     bar: gtk::Revealer,
     title: gtk::Label,
@@ -203,6 +232,8 @@ impl QuickLook {
         pages.add_named(&info_page, Some("info"));
         let archive = ArchivePreview::new();
         pages.add_named(&archive.widget, Some("archive"));
+        let document = DocumentPreview::new();
+        pages.add_named(&document.widget, Some("document"));
         pages.set_hexpand(true);
         pages.set_vexpand(true);
 
@@ -274,6 +305,7 @@ impl QuickLook {
             info_kind,
             info_detail,
             archive,
+            document,
             bar,
             title,
             subtitle,
@@ -412,6 +444,7 @@ impl QuickLook {
         self.info_thumb.set_paintable(None::<&gdk::Paintable>);
         self.text.buffer().set_text("");
         self.archive.clear();
+        self.document.clear();
         if let Some(id) = self.bar_timer.take() {
             id.remove();
         }
@@ -505,6 +538,8 @@ impl QuickLook {
             Kind::Info
         } else if crate::services::archive::is_archive(&file_name) {
             Kind::Archive
+        } else if document::is_pdf(&ct) || document::is_office(&ct) {
+            Kind::Document
         } else if ct.starts_with("image/") {
             Kind::Image
         } else if ct.starts_with("video/") {
@@ -599,11 +634,81 @@ impl QuickLook {
                     }
                 });
             }
+            Kind::Document => self.load_document(&path, &ct, id),
             Kind::Archive => {
                 self.archive.load(&path, &info.display_name(), &ct, &self.subtitle.text());
                 self.settle(600, 640);
             }
             Kind::Info => self.settle(440, 400),
+        }
+    }
+
+    /// Pages of a PDF or office document. A PDF opens once its first page's
+    /// size is known; an office document opens at once, as turning it into
+    /// pages can take a few seconds.
+    fn load_document(self: &Rc<Self>, path: &std::path::Path, ct: &str, id: u64) {
+        let office = document::is_office(ct);
+        if office {
+            let first = if document::is_presentation(ct) { (4.0, 3.0) } else { (1.0, 1.414) };
+            let (w, h) = document_window(first);
+            self.settle(w, h);
+        }
+        let (this, p, owned_ct) = (self.clone(), path.to_path_buf(), ct.to_string());
+        self.document.load(path, ct, move |res| {
+            if this.token.get() != id {
+                return;
+            }
+            match res {
+                Ok(doc) => {
+                    let pages = if doc.pages == 1 { "1 page".to_string() } else { format!("{} pages", doc.pages) };
+                    this.subtitle.set_text(&format!("{} · {pages}", this.subtitle.text()));
+                    if !office {
+                        let (w, h) = document_window(doc.first);
+                        this.settle(w, h);
+                    }
+                }
+                // Without LibreOffice, Word and Writer documents still show their text.
+                Err(DocError::Missing("LibreOffice")) => this.load_office_text(p, owned_ct, id),
+                Err(e) => this.document_failed(&e),
+            }
+        });
+    }
+
+    fn load_office_text(self: &Rc<Self>, path: PathBuf, ct: String, id: u64) {
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let text = gio::spawn_blocking(move || document::office_text(&path, &ct, &cancel))
+                .await
+                .unwrap_or_else(|_| Err(DocError::Failed("the preview stopped unexpectedly".into())));
+            if this.token.get() != id {
+                return;
+            }
+            match text {
+                Ok(mut s) => {
+                    if s.len() > TEXT_CAP as usize {
+                        let cut = (0..=TEXT_CAP as usize).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0);
+                        s.truncate(cut);
+                        s.push_str("\n… (preview truncated)");
+                    }
+                    this.text.buffer().set_text(&s);
+                    this.text.set_monospace(false);
+                    this.subtitle.set_text(&format!("{} · text only", this.subtitle.text()));
+                    this.set_kind(Kind::Text);
+                }
+                Err(e) => this.document_failed(&e),
+            }
+        });
+    }
+
+    /// Fall back to the info card, saying why when there is something to say.
+    fn document_failed(self: &Rc<Self>, e: &DocError) {
+        if let Some(why) = document_problem(e) {
+            self.info_detail.set_text(&why);
+        }
+        self.set_kind(Kind::Info);
+        if !self.settled.get() {
+            self.settle(440, 400);
         }
     }
 
@@ -675,7 +780,7 @@ impl QuickLook {
         self.subtitle.set_visible(!own_title);
         // A preview is the size of its content, which also keeps tiling and
         // floating rules from stretching it; documents stay resizable for reading.
-        self.window.set_resizable(kind == Kind::Text);
+        self.window.set_resizable(matches!(kind, Kind::Text | Kind::Document));
         if kind != Kind::Video && self.window.is_fullscreen() {
             self.window.unfullscreen();
         }
@@ -746,5 +851,23 @@ mod tests {
         assert_eq!(fit(800, 600), (800, 600), "small media is not enlarged");
         assert_eq!(fit(100, 100), (MIN_W, MIN_H), "tiny media still gets a usable window");
         assert_eq!(fit(0, 0), (720, 520));
+    }
+
+    #[test]
+    fn document_windows_follow_the_page_shape() {
+        assert_eq!(document_window((595.0, 842.0)), (688, MAX_H), "A4 portrait");
+        assert_eq!(document_window((4.0, 3.0)), (948, MAX_H), "4:3 slides");
+        assert_eq!(document_window((16.0, 9.0)), (948, 594), "16:9 slides");
+        assert_eq!(document_window((0.0, 0.0)), (688, MAX_H));
+    }
+
+    #[test]
+    fn document_problems_read_as_sentences() {
+        assert_eq!(
+            document_problem(&DocError::Missing("poppler-utils")).as_deref(),
+            Some("Install poppler-utils to preview this document")
+        );
+        assert_eq!(document_problem(&DocError::Locked).as_deref(), Some("This document is password protected"));
+        assert_eq!(document_problem(&DocError::Cancelled), None);
     }
 }

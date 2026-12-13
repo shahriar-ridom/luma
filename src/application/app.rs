@@ -19,7 +19,7 @@ pub fn run() -> glib::ExitCode {
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
     // Debug demos run beside a normal instance instead of handing off to it.
     #[cfg(debug_assertions)]
-    if std::env::var("FM_ISLAND_DEMO").is_ok() {
+    if std::env::var("FM_ISLAND_DEMO").is_ok() || std::env::var("FM_QUICKLOOK").is_ok() {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
     }
     let app = adw::Application::builder().application_id(APP_ID).flags(flags).build();

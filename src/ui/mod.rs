@@ -4,6 +4,7 @@ pub mod breadcrumb;
 pub mod clipboard;
 pub mod column_view;
 pub mod dialogs;
+pub mod document_preview;
 pub mod file_grid;
 pub mod file_list;
 pub mod gallery_view;

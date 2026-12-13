@@ -4,7 +4,7 @@
 %global debug_package %{nil}
 
 Name:           luma
-Version:        0.5.1
+Version:        0.6.0
 Release:        1%{?dist}
 Summary:        A fast, native GTK4/libadwaita file manager
 License:        GPL-3.0-only
@@ -33,6 +33,7 @@ Recommends:     gvfs-fuse
 Suggests:       rclone
 Suggests:       fuse3
 Suggests:       poppler-utils
+Suggests:       libreoffice-core
 Recommends:     smartmontools
 Recommends:     polkit
 Suggests:       btrfs-progs

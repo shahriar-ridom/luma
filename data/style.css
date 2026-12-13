@@ -351,6 +351,12 @@ window.fm-quick-look { background-color: @ql_bg; color: @ink; }
 .fm-ql-text > text { background-color: transparent; }
 .fm-ql-name { font-weight: 700; font-size: 1.2em; }
 
+/* Documents: sheets of paper on the window's wash. Pages stay white in dark mode. */
+.fm-ql-page {
+  background-color: white; border-radius: 4px;
+  box-shadow: 0 0 0 1px @line, 0 14px 32px -16px alpha(@shadow, 0.45);
+}
+
 /* Archive contents */
 .fm-ql-archive-head { padding: 52px 24px 16px 24px; }
 .fm-ql-archive-head .fm-ql-name { font-size: 1.1em; }

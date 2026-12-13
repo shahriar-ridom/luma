@@ -61,7 +61,8 @@ Not sure which one? Use the package for your distribution; if there isn't one, u
 | `git` | Git badges and actions inside repositories |
 | `gvfs` and `gvfs-fuse` | Network shares (SFTP, SMB, FTP, WebDAV) and password-protected drives |
 | `rclone` and `fuse3` | Google Drive as a normal folder |
-| `poppler-utils` | Page count and author for PDFs |
+| `poppler-utils` | PDF pages in Quick Look, page count and author for PDFs |
+| LibreOffice (`libreoffice`) | Word, Excel, PowerPoint and OpenDocument pages in Quick Look (without it, Word and Writer files show their text) |
 | `ffmpeg` | Duration and resolution for videos |
 | `smartmontools` and `polkit` | Drive health and administrator cleanups in the Disk Manager |
 | `btrfs-progs`, `xfsprogs` | Scrubbing btrfs drives, checking XFS drives |
@@ -146,7 +147,7 @@ To **uninstall**, remove it the way you installed it (`apt remove luma`, `pacman
 
 ### Preview with Quick Look
 
-Press <kbd>Space</kbd> on a file. Luma shows images (with camera details), text and code, Markdown, folders, and plays **audio and video automatically**. Use the arrow keys to flip through files, <kbd>Enter</kbd> to open, <kbd>Space</kbd> or <kbd>Esc</kbd> to close. Playback stops the moment you close it.
+Press <kbd>Space</kbd> on a file. Luma shows images (with camera details), text and code, Markdown, PDFs and office documents page by page, folders, and plays **audio and video automatically**. Use the arrow keys to flip through files, <kbd>Enter</kbd> to open, <kbd>Space</kbd> or <kbd>Esc</kbd> to close. Playback stops the moment you close it.
 
 ### Organise with tags and Git
 
