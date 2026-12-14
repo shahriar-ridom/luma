@@ -12,3 +12,21 @@ AppDir/
 # Impeccable / Claude Code local tooling
 .claude/
 .impeccable/
+
+# makepkg / rpmbuild output inside packaging/ (CI builds these itself)
+/packaging/arch/src/
+/packaging/arch/pkg/
+/packaging/arch/*.tar.gz
+/packaging/arch/*.tar.zst
+/packaging/fedora/*.tar.gz
+
+# Editors, OS and crash leftovers
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+*.orig
+*.rej
+core
+core.*
