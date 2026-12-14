@@ -11,6 +11,7 @@ All notable changes are listed here. The format follows
   - When GitHub's API limit for your network is used up, the check reads the release page instead.
   - Packagers can build with `LUMA_UPDATER=off` so updates come only from their repository.
 - The tarball's `install.sh` renames the new binary into place, so it can update a Luma that is running.
+- Luma no longer crashes on start when its unpacked icons were left empty by a crash or power loss; the icon cache is checked and rewritten, and is flushed to disk when unpacked.
 
 - Open and Save dialogs: when an app asks for a file (a browser's upload or download, an editor's Save As, a folder picker), Luma can answer with its own dialog instead of another file manager's. It has the places sidebar, the path bar, a filter, type filters, a name field for saving, New Folder, and asks before replacing a file. Turn it on in **Settings → General → Open and Save dialogs**.
   - Luma ships an `xdg-desktop-portal` backend (`luma --portal`, `luma.portal`) and selects it in the user's portals.conf, so it works on any desktop that runs the portal. GTK and Firefox apps are switched to the portal through `~/.config/environment.d`; they pick it up after logging out and back in. Turning it off puts the previous configuration back.

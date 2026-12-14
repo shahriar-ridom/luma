@@ -1,3 +1,0 @@
-[portal]
-DBusName=org.freedesktop.impl.portal.desktop.luma
-Interfaces=org.freedesktop.impl.portal.FileChooser;

@@ -33,7 +33,16 @@ fn fingerprint(files: &[&include_dir::File]) -> String {
     format!("{h:016x}")
 }
 
+/// Write `data` to `path` and flush it to disk.
+fn write_synced(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut f = fs::File::create(path)?;
+    io::Write::write_all(&mut f, data)?;
+    f.sync_all()
+}
+
 /// Write the embedded icon theme under `root` (as `<root>/hicolor/...`).
+/// Every file is synced before the marker, so a crash or power loss cannot
+/// leave a "complete" cache of empty files.
 pub fn extract_icons(root: &Path) -> io::Result<()> {
     let mut files = Vec::new();
     walk(&ICONS, &mut files);
@@ -42,9 +51,17 @@ pub fn extract_icons(root: &Path) -> io::Result<()> {
         if let Some(dir) = dest.parent() {
             fs::create_dir_all(dir)?;
         }
-        fs::write(dest, f.contents())?;
+        write_synced(&dest, f.contents())?;
     }
-    fs::write(root.join(MARKER), b"")
+    write_synced(&root.join(MARKER), b"")
+}
+
+/// The cache is usable: marked complete and every file has its full size.
+/// GTK crashes on some broken icons (an empty app icon segfaults window
+/// realize), so a damaged cache must never be handed to it.
+fn intact(root: &Path, files: &[&include_dir::File]) -> bool {
+    root.join(MARKER).exists()
+        && files.iter().all(|f| fs::metadata(root.join(f.path())).is_ok_and(|m| m.len() == f.contents().len() as u64))
 }
 
 /// Unpack (if needed) and return the directory to add to GTK's icon search path.
@@ -52,7 +69,7 @@ pub fn icon_search_path(cache_home: &Path) -> io::Result<PathBuf> {
     let mut files = Vec::new();
     walk(&ICONS, &mut files);
     let root = cache_home.join("luma").join(format!("icons-{}", fingerprint(&files)));
-    if !root.join(MARKER).exists() {
+    if !intact(&root, &files) {
         extract_icons(&root)?;
     }
     Ok(root)
@@ -77,5 +94,17 @@ mod tests {
         }
         // Second call reuses the same directory.
         assert_eq!(icon_search_path(&cache).unwrap(), root);
+    }
+
+    #[test]
+    fn repairs_a_cache_left_empty_by_a_crash() {
+        let cache = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-tmp/icons-cache-repair");
+        let _ = fs::remove_dir_all(&cache);
+        let root = icon_search_path(&cache).unwrap();
+        let app = root.join("hicolor/scalable/apps/dev.ridom.Luma.svg");
+        // What an unclean shutdown left behind: marker present, data gone.
+        fs::write(&app, b"").unwrap();
+        assert_eq!(icon_search_path(&cache).unwrap(), root);
+        assert!(fs::metadata(&app).unwrap().len() > 0);
     }
 }
