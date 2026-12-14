@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.ridom.Luma</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Luma</name>
+  <summary>A fast, native file manager for Linux</summary>
+  <description>
+    <p>
+      Luma pairs a calm, Finder-like interface with the depth of a power-user file manager.
+      It is built on GTK 4 and libadwaita and works with Wayland and X11.
+    </p>
+    <ul>
+      <li>Icon, list, column and gallery views with background thumbnails</li>
+      <li>Tabs, split view, bookmarks, tags and Quick Look previews</li>
+      <li>Reliable background copy, move and delete with conflict handling and undo</li>
+      <li>Archives, search, duplicate finder, file compare, batch rename and permissions</li>
+      <li>Git status, Google Drive, network locations and removable drives</li>
+      <li>Custom actions and plugins</li>
+    </ul>
+  </description>
+  <developer id="dev.filemanager">
+    <name>Luma contributors</name>
+  </developer>
+  <url type="homepage">https://github.com/shahriar-ridom/luma</url>
+  <url type="bugtracker">https://github.com/shahriar-ridom/luma/issues</url>
+  <launchable type="desktop-id">dev.ridom.Luma.desktop</launchable>
+  <provides>
+    <binary>luma</binary>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>FileTools</category>
+    <category>FileManager</category>
+  </categories>
+  <keywords>
+    <keyword>files</keyword>
+    <keyword>folders</keyword>
+    <keyword>archive</keyword>
+  </keywords>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+    <control>touch</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <releases>
+    <release version="0.7.0" date="2026-12-14"/>
+    <release version="0.6.0" date="2026-12-13"/>
+    <release version="0.5.1" date="2026-11-23"/>
+    <release version="0.5.0" date="2026-11-21"/>
+    <release version="0.4.2" date="2026-11-20"/>
+    <release version="0.4.1" date="2026-11-20"/>
+    <release version="0.4.0" date="2026-11-12"/>
+    <release version="0.3.0" date="2026-11-02"/>
+    <release version="0.1.0" date="2026-11-02"/>
+  </releases>
+</component>

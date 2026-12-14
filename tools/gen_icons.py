@@ -153,8 +153,8 @@ write("places", "luma-folder", '<svg xmlns="http://www.w3.org/2000/svg" width="6
       '<path d="M5 16a5 5 0 0 1 5-5h14.2a4 4 0 0 1 3 1.4l3.3 3.8H54a5 5 0 0 1 5 5V47a5 5 0 0 1-5 5H10a5 5 0 0 1-5-5z" fill="url(#b)"/>'
       '<path d="M5 26a5 5 0 0 1 5-5h44a5 5 0 0 1 5 5v21a5 5 0 0 1-5 5H10a5 5 0 0 1-5-5z" fill="url(#f)"/>'
       '<path d="M10.5 21.6h43" stroke="#fff" stroke-opacity=".55" stroke-width="1.4" stroke-linecap="round"/></svg>\n')
-# ---- application icon: hand-drawn (frosted-glass folder), committed as
-# data/icons/hicolor/scalable/apps/dev.ridom.Luma.svg; only rasterised here.
+# ---- application icon: a raster logo (512px PNG embedded in an SVG wrapper),
+# committed as data/icons/hicolor/scalable/apps/dev.ridom.Luma.svg; only rasterised here.
 # AppImage's appimagetool and some desktops need a raster icon.
 import shutil, subprocess
 if shutil.which("rsvg-convert"):

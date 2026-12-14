@@ -1,0 +1,14 @@
+target
+dist/
+pkg/
+src-pkg/
+*.AppImage
+*.pkg.tar.*
+*.deb
+*.rpm
+AppDir/
+.fm-build/
+
+# Impeccable / Claude Code local tooling
+.claude/
+.impeccable/
