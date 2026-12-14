@@ -25,6 +25,8 @@ pub const KNOWN: &[&str] = &[
     "apk",
     "xbps-remove",
     "find",
+    "install",
+    "dbus-update-activation-environment",
 ];
 
 /// Where the tools are looked up, in this order. Only system folders, never
@@ -68,6 +70,13 @@ impl ToolSet {
     pub fn path(&self, name: &str) -> Option<&Path> {
         self.found.get(name).map(PathBuf::as_path)
     }
+}
+
+/// One program from the system folders, held to the same rules as
+/// `ToolSet::detect`: for callers outside the disk manager (updates).
+pub fn trusted(name: &str) -> Option<PathBuf> {
+    let dirs: Vec<PathBuf> = SYSTEM_DIRS.iter().map(PathBuf::from).collect();
+    find_trusted(&dirs, name)
 }
 
 #[cfg(test)]

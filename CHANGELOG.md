@@ -4,6 +4,31 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-14
+
+- Updates: Luma checks GitHub for a new release once a day and, when there is one, shows what's new and offers to install it. **Update** downloads the file built for your installation, checks it against the release's `SHA256SUMS`, installs it and offers to restart; your tabs come back. **Skip this version** and **Later** do what they say. Also in the main menu (**Check for Updates…**) and **Settings → General → Updates**, where the daily check can be turned off.
+  - Works for every release file: `.deb` (through apt), `.rpm` (dnf), Arch packages (pacman), the AppImage (replaced in place) and the portable tarball (updated in its own prefix). Package installs ask for your password through polkit; nothing is installed without it. Flatpak, Snap and development builds point you to the release page instead.
+  - When GitHub's API limit for your network is used up, the check reads the release page instead.
+  - Packagers can build with `LUMA_UPDATER=off` so updates come only from their repository.
+- The tarball's `install.sh` renames the new binary into place, so it can update a Luma that is running.
+
+- Open and Save dialogs: when an app asks for a file (a browser's upload or download, an editor's Save As, a folder picker), Luma can answer with its own dialog instead of another file manager's. It has the places sidebar, the path bar, a filter, type filters, a name field for saving, New Folder, and asks before replacing a file. Turn it on in **Settings → General → Open and Save dialogs**.
+  - Luma ships an `xdg-desktop-portal` backend (`luma --portal`, `luma.portal`) and selects it in the user's portals.conf, so it works on any desktop that runs the portal. GTK and Firefox apps are switched to the portal through `~/.config/environment.d`; they pick it up after logging out and back in. Turning it off puts the previous configuration back.
+  - Installs from a tarball or AppImage, or into `/usr/local`, need one file under `/usr/share/xdg-desktop-portal/portals`; Settings offers to put it there and asks for your password first.
+- Default file manager: the first time Luma opens it offers, in the activity island, to become your file manager. It sets the folder handler in mimeapps.list for your desktop and takes over "Show in folder" (`org.freedesktop.FileManager1`), and restores the previous handler when switched off. Also in Settings.
+- Settings (<kbd>Ctrl</kbd>+<kbd>,</kbd>): one window for default apps, browsing (default view, hidden files, Git status), the terminal, appearance and icons, keyboard shortcuts (now grouped by Files, Edit, Go, View, Windows and tabs, Tools), custom actions and plugins.
+- Recent: folders and files sit on two tabs, grouped by Today, Yesterday, This week and Earlier, with the location and the time opened. Each list can be cleared.
+- Menus: the main menu is shorter (windows and tabs, places, tools, Settings). The global menu bar gained Edit, Go, Tools and Window menus and Settings.
+- Convert and resize files. Right-click → **Convert** lists the formats the selection can become; **Customize…** opens a dialog for size (scale, fit within, crop to fill), quality, audio quality, frame rate, removing sound or metadata, a file size limit and the destination folder.
+  - Pictures (PNG, JPEG, WebP, AVIF, GIF, TIFF, BMP, ICO, PDF) through ImageMagick; video and audio (MP4, WebM, MKV, MOV, GIF, MP3, M4A, OGG, Opus, FLAC, WAV) through FFmpeg; PDFs to pictures through poppler-utils; Word, Excel, PowerPoint and OpenDocument files through LibreOffice, in the same locked-down profile as previews.
+  - The convert wheel: select files and press Ctrl+Shift+Space. Formats are laid out around the pointer; Customize is in the middle.
+  - A file size limit searches for the best quality that fits (pictures), or sets the bit rate from the length (video and audio).
+  - Results never replace a file, show progress in the activity island and can be undone.
+- Layout: the sidebar is now a glass panel of its own beside the file sheet, and tabs sit as chips inside the sheet, above the location bar. With the sidebar hidden, or when it is collapsed on a narrow window, the sheet takes even margins; the collapsed sidebar floats on an opaque plate.
+- An empty folder now says so ("Photos is empty"), with a line on dropping or pasting files. A filter that matches nothing says "No matches". The page lets drops and the right-click menu through to the folder.
+- The status line reads "3 of 12 selected · 18.4 MB", in the accent colour while something is selected, and "No items" or "1 item" when that fits better.
+- Quick Look keeps a file's details when it can't preview it, and adds a note saying why: amber when you can fix it (a missing tool such as poppler-utils, a password-protected PDF), red when the preview failed.
+
 ## [0.6.0] - 2026-12-13
 
 - Quick Look shows PDFs page by page. Pages are drawn by poppler-utils (`pdftoppm`) as they scroll into view and released when far away, so long documents stay light; the first 300 pages are shown. Password-protected PDFs say so.

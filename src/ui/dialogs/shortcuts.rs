@@ -14,16 +14,44 @@ fn label_for(accel: &str) -> String {
     }
 }
 
-pub fn show(parent: &gtk::Window, state: Rc<AppState>, on_change: Rc<dyn Fn()>) {
-    let dialog = adw::PreferencesDialog::new();
-    dialog.set_title("Keyboard Shortcuts");
+/// The Shortcuts page of Settings. The key controller goes on the dialog,
+/// so it hears the new combination wherever focus is.
+/// Section titles, in the order the page shows them.
+const GROUPS: &[&str] = &["Files", "Edit", "Go", "View", "Windows and tabs", "Tools"];
+
+/// Which section a shortcut belongs to. Anything new lands in Tools.
+fn group_of(id: &str) -> &'static str {
+    match id {
+        "new-folder" | "new-file" | "rename" | "trash" | "delete" | "properties" | "tags" | "compress"
+        | "extract-here" | "extract-to" | "browse-archive" | "convert" | "convert-wheel" | "open-terminal" => "Files",
+        "undo" | "copy" | "cut" | "paste" | "copy-path" | "select-all" | "find" | "search" => "Edit",
+        "back" | "forward" | "parent" | "focus-location" | "connect-server" | "bookmark-add" | "favorite-remove" => {
+            "Go"
+        }
+        "view-grid" | "view-list" | "view-column" | "view-gallery" | "toggle-hidden" | "toggle-sidebar"
+        | "quick-preview" | "refresh" | "split-view" => "View",
+        "new-window" | "new-tab" | "close-tab" | "close" | "reopen-tab" | "duplicate-tab" | "next-tab" | "prev-tab" => {
+            "Windows and tabs"
+        }
+        _ => "Tools",
+    }
+}
+
+pub fn page(state: Rc<AppState>, on_change: Rc<dyn Fn()>) -> (adw::PreferencesPage, gtk::EventControllerKey) {
     let page = adw::PreferencesPage::new();
-    let group = adw::PreferencesGroup::new();
-    group.set_description(Some(
-        "Click a shortcut, then press the new key combination. Backspace disables it, Esc cancels.",
-    ));
-    page.add(&group);
-    dialog.add(&page);
+    page.set_title("Shortcuts");
+    page.set_name(Some("shortcuts"));
+    page.set_icon_name(Some(crate::application::icons::themed("luma-keyboard-symbolic")));
+    page.set_description("Click a shortcut, then press the new key combination. Backspace turns it off, Esc cancels.");
+    let groups: Vec<(&str, adw::PreferencesGroup)> = GROUPS
+        .iter()
+        .map(|name| {
+            let g = adw::PreferencesGroup::new();
+            g.set_title(name);
+            page.add(&g);
+            (*name, g)
+        })
+        .collect();
 
     let buttons: Rc<RefCell<Vec<(&'static str, gtk::Button, gtk::Button)>>> = Rc::default();
     let capturing: Rc<RefCell<Option<&'static str>>> = Rc::default();
@@ -50,7 +78,10 @@ pub fn show(parent: &gtk::Window, state: Rc<AppState>, on_change: Rc<dyn Fn()>) 
         reset.add_css_class("flat");
         row.add_suffix(&reset);
         row.add_suffix(&btn);
-        group.add(&row);
+        let home = group_of(def.id);
+        if let Some((_, g)) = groups.iter().find(|(n, _)| *n == home) {
+            g.add(&row);
+        }
         buttons.borrow_mut().push((def.id, btn.clone(), reset.clone()));
 
         let (cap, rf) = (capturing.clone(), refresh.clone());
@@ -96,7 +127,20 @@ pub fn show(parent: &gtk::Window, state: Rc<AppState>, on_change: Rc<dyn Fn()>) 
         }
         gtk::glib::Propagation::Stop
     });
-    dialog.add_controller(key);
     refresh();
-    dialog.present(Some(parent));
+    (page, key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::actions::ACTIONS;
+
+    #[test]
+    fn every_shortcut_has_a_listed_section() {
+        for a in ACTIONS {
+            assert!(GROUPS.contains(&group_of(a.id)), "{}", a.id);
+        }
+        assert_eq!(group_of("settings"), "Tools");
+    }
 }

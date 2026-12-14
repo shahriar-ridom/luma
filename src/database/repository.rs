@@ -304,6 +304,34 @@ impl Database {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
+    /// Recent folders with when they were last visited (ms since the epoch).
+    pub fn recent_locations_timed(&self, limit: usize) -> Result<Vec<(PathBuf, i64)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT path, visited_at FROM recent_locations ORDER BY visited_at DESC, rowid DESC LIMIT ?1")?;
+        let rows = st.query_map([limit as i64], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// Recent files with when they were last opened (ms since the epoch).
+    pub fn recent_files_timed(&self, limit: usize) -> Result<Vec<(PathBuf, i64)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT path, opened_at FROM recent_files ORDER BY opened_at DESC, rowid DESC LIMIT ?1")?;
+        let rows = st.query_map([limit as i64], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    pub fn clear_recent_locations(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM recent_locations", [])?;
+        Ok(())
+    }
+
+    pub fn clear_recent_files(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM recent_files", [])?;
+        Ok(())
+    }
+
     // ---- search history ----------------------------------------------------
 
     pub fn record_search(&self, query: &str) -> Result<()> {
@@ -505,6 +533,11 @@ mod tests {
         assert_eq!(db.recent_locations(5).unwrap(), [PathBuf::from("/x"), PathBuf::from("/y")]);
         db.record_file(Path::new("/f.txt")).unwrap();
         assert_eq!(db.recent_files(5).unwrap(), [PathBuf::from("/f.txt")]);
+        let timed = db.recent_locations_timed(5).unwrap();
+        assert_eq!(timed[0].0, PathBuf::from("/x"));
+        assert!(timed[0].1 > timed[1].1, "newest first");
+        db.clear_recent_files().unwrap();
+        assert!(db.recent_files_timed(5).unwrap().is_empty());
         db.save_session(&["/a".into(), "/b".into()], 1).unwrap();
         assert_eq!(db.load_session().unwrap(), (vec![PathBuf::from("/a"), PathBuf::from("/b")], 1));
     }

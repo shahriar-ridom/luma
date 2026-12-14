@@ -12,6 +12,8 @@ mod ui;
 use gtk::glib;
 
 fn main() -> glib::ExitCode {
+    // Before an update can replace the executable.
+    services::update::remember_launch();
     // `luma --cleanup-run` is what the systemd timer starts. It must work with
     // no display, so it is handled before GTK or logging are touched.
     let args: Vec<String> = std::env::args().collect();
@@ -30,5 +32,12 @@ fn main() -> glib::ExitCode {
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
         .init();
-    application::app::run()
+    // Started by the D-Bus activation file when an app wants an Open or Save dialog.
+    if args.get(1).map(String::as_str) == Some("--portal") {
+        return application::portal::run();
+    }
+    let code = application::app::run();
+    // "Restart now" after an update: start the new version in this process.
+    services::update::restart_if_requested();
+    code
 }

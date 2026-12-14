@@ -4,7 +4,7 @@
 %global debug_package %{nil}
 
 Name:           luma
-Version:        0.6.0
+Version:        0.7.0
 Release:        1%{?dist}
 Summary:        A fast, native GTK4/libadwaita file manager
 License:        GPL-3.0-only
@@ -34,6 +34,8 @@ Suggests:       rclone
 Suggests:       fuse3
 Suggests:       poppler-utils
 Suggests:       libreoffice-core
+Suggests:       ffmpeg-free
+Suggests:       ImageMagick
 Recommends:     smartmontools
 Recommends:     polkit
 Suggests:       btrfs-progs
@@ -62,6 +64,8 @@ desktop-file-validate %{buildroot}%{_datadir}/applications/dev.ridom.Luma.deskto
 %{_bindir}/luma
 %{_datadir}/applications/dev.ridom.Luma.desktop
 %{_datadir}/metainfo/dev.ridom.Luma.metainfo.xml
+%{_datadir}/xdg-desktop-portal/portals/luma.portal
+%{_datadir}/dbus-1/services/org.freedesktop.impl.portal.desktop.luma.service
 %{_datadir}/icons/hicolor/scalable/*
 %{_datadir}/icons/hicolor/256x256/*
 %doc %{_docdir}/luma

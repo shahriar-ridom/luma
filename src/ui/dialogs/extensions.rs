@@ -62,45 +62,47 @@ async fn edit_action(parent: &gtk::Window, existing: Option<CustomActionRow>) ->
     }
 }
 
-pub fn show(parent: &gtk::Window, state: Rc<AppState>, on_change: Rc<dyn Fn()>) {
-    let dialog = adw::PreferencesDialog::new();
-    dialog.set_title("Custom Actions & Plugins");
+/// The Extensions page of Settings: custom actions, then plugins.
+pub fn page(parent: &gtk::Window, state: Rc<AppState>, on_change: Rc<dyn Fn()>) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
+    page.set_title("Extensions");
+    page.set_name(Some("extensions"));
+    page.set_icon_name(Some(crate::application::icons::themed("luma-sliders-symbolic")));
 
-    // ---- custom actions page ----
-    let actions_page = adw::PreferencesPage::new();
-    actions_page.set_title("Actions");
-    actions_page.set_icon_name(Some(crate::application::icons::themed("luma-bolt-symbolic")));
+    // ---- custom actions ----
     let actions_group = adw::PreferencesGroup::new();
-    actions_group.set_title("Your actions");
-    actions_group.set_description(Some("They appear under “Actions” in the right-click menu for matching files. Commands run directly, without a shell."));
+    actions_group.set_title("Custom actions");
+    actions_group.set_description(Some(
+        "Listed under Actions in the right-click menu of matching files. Commands run directly, without a shell.",
+    ));
     let add = gtk::Button::with_label("Add Action");
-    add.add_css_class("suggested-action");
+    add.add_css_class("flat");
+    add.add_css_class("fm-settings-add");
+    add.set_valign(gtk::Align::Center);
     actions_group.set_header_suffix(Some(&add));
-    actions_page.add(&actions_group);
-    dialog.add(&actions_page);
+    page.add(&actions_group);
 
-    // ---- plugins page ----
-    let plugins_page = adw::PreferencesPage::new();
-    plugins_page.set_title("Plugins");
-    plugins_page.set_icon_name(Some(crate::application::icons::themed("luma-options-symbolic")));
-    let info = adw::PreferencesGroup::new();
-    info.set_description(Some(&format!(
-        "A plugin is a folder containing plugin.toml. Install one into:\n{}\n\nPlugins run external programs only when you use one of their actions, or open Properties for a matching file. New plugins start switched off — read what they run before enabling.",
+    // ---- plugins ----
+    let plugin_group = adw::PreferencesGroup::new();
+    plugin_group.set_title("Plugins");
+    plugin_group.set_description(Some(&format!(
+        "A plugin is a folder holding plugin.toml, in {}. New plugins start switched off: read what they run before you switch one on.",
         user_plugin_dir().display()
     )));
-    let btns = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    btns.set_halign(gtk::Align::Start);
-    let open_dir = gtk::Button::with_label("Open Plugins Folder");
-    let reload = gtk::Button::with_label("Reload");
-    btns.append(&open_dir);
-    btns.append(&reload);
-    info.add(&btns);
-    plugins_page.add(&info);
-    let plugin_group = adw::PreferencesGroup::new();
-    plugins_page.add(&plugin_group);
+    let btns = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    btns.set_valign(gtk::Align::Center);
+    let open_dir = gtk::Button::from_icon_name(crate::application::icons::themed("luma-open-external-symbolic"));
+    open_dir.set_tooltip_text(Some("Open plugins folder"));
+    let reload = gtk::Button::from_icon_name(crate::application::icons::themed("luma-undo-symbolic"));
+    reload.set_tooltip_text(Some("Reload plugins"));
+    for b in [&open_dir, &reload] {
+        b.add_css_class("flat");
+        btns.append(b);
+    }
+    plugin_group.set_header_suffix(Some(&btns));
+    page.add(&plugin_group);
     let problem_group = adw::PreferencesGroup::new();
-    plugins_page.add(&problem_group);
-    dialog.add(&plugins_page);
+    page.add(&problem_group);
 
     let rows: Rc<RefCell<Vec<(adw::PreferencesGroup, gtk::Widget)>>> = Rc::default();
     let refresh: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
@@ -123,7 +125,16 @@ pub fn show(parent: &gtk::Window, state: Rc<AppState>, on_change: Rc<dyn Fn()>) 
                 }
             });
 
-            for a in state.db.custom_actions().unwrap_or_default() {
+            let custom = state.db.custom_actions().unwrap_or_default();
+            if custom.is_empty() {
+                let r = adw::ActionRow::new();
+                r.set_title("No actions yet");
+                r.set_subtitle("Add one to run your own commands on selected files.");
+                r.add_css_class("fm-settings-empty");
+                actions_group.add(&r);
+                rows.borrow_mut().push((actions_group.clone(), r.upcast()));
+            }
+            for a in custom {
                 let row = adw::ActionRow::new();
                 row.set_use_markup(false);
                 row.set_title(&a.name);
@@ -164,6 +175,7 @@ pub fn show(parent: &gtk::Window, state: Rc<AppState>, on_change: Rc<dyn Fn()>) 
             if ext.plugins.is_empty() {
                 let r = adw::ActionRow::new();
                 r.set_title("No plugins installed");
+                r.add_css_class("fm-settings-empty");
                 plugin_group.add(&r);
                 rows.borrow_mut().push((plugin_group.clone(), r.upcast()));
             }
@@ -230,5 +242,5 @@ pub fn show(parent: &gtk::Window, state: Rc<AppState>, on_change: Rc<dyn Fn()>) 
             |_| {},
         );
     });
-    dialog.present(Some(parent));
+    page
 }

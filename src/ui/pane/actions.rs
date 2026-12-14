@@ -245,6 +245,9 @@ impl Pane {
             pack.append_submenu(Some("Archive"), &ex);
         }
         pack.append(Some("Compress…"), Some("win.compress"));
+        if let Some(c) = self.convert_menu() {
+            pack.append_submenu(Some("Convert"), &c);
+        }
         pack.append(Some("Tags…"), Some("win.tags"));
         let dirs: Vec<PathBuf> = self
             .cur_dir()
@@ -332,7 +335,7 @@ impl Pane {
         }
     }
 
-    fn reveal_soon(self: &Rc<Self>, path: PathBuf) {
+    pub(super) fn reveal_soon(self: &Rc<Self>, path: PathBuf) {
         // The directory monitor adds new entries after a short debounce.
         let weak = Rc::downgrade(self);
         glib::timeout_add_local_once(Duration::from_millis(450), move || {
@@ -488,7 +491,8 @@ impl Pane {
 #[cfg(debug_assertions)]
 impl Pane {
     /// Development aids for screenshots: `FM_SELECT=name` selects an item and
-    /// `FM_MENU=item|bg` opens a context menu once the first folder has loaded.
+    /// `FM_MENU=item|bg|wheel|convert` opens a context menu, the convert wheel
+    /// or the convert dialog once the first folder has loaded.
     pub(super) fn debug_hooks(self: &Rc<Self>) {
         thread_local! {
             static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -509,6 +513,33 @@ impl Pane {
                 }
             });
         }
+        // With FM_SELECT, the menu, wheel and dialog go to the pane holding that item.
+        if let Ok(kind) = std::env::var("FM_MENU")
+            && (kind == "wheel" || kind == "convert" || kind == "item" && std::env::var("FM_SELECT").is_ok())
+        {
+            thread_local! {
+                static OPENED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            }
+            let w = self.me.clone();
+            let delay = std::env::var("FM_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(900);
+            glib::timeout_add_local_once(Duration::from_millis(delay), move || {
+                let Some(p) = w.upgrade() else { return };
+                if OPENED.get() || p.list.selected_infos().is_empty() {
+                    return;
+                }
+                OPENED.set(true);
+                let y = std::env::var("FM_Y").ok().and_then(|v| v.parse().ok()).unwrap_or(180.0);
+                match kind.as_str() {
+                    "wheel" => {
+                        p.wheel_at.set((300.0, y));
+                        p.open_wheel();
+                    }
+                    "item" => p.popup_menu(&p.item_menu(), p.stack.upcast_ref(), 300.0, y),
+                    _ => p.convert_dialog(None),
+                }
+            });
+            return;
+        }
         if DONE.replace(true) {
             return;
         }
@@ -518,8 +549,8 @@ impl Pane {
                 Duration::from_millis(std::env::var("FM_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(600)),
                 move || {
                     let Some(p) = w.upgrade() else { return };
-                    let model = if kind == "item" { p.item_menu() } else { p.bg_menu() };
                     let y = std::env::var("FM_Y").ok().and_then(|v| v.parse().ok()).unwrap_or(180.0);
+                    let model = if kind == "item" { p.item_menu() } else { p.bg_menu() };
                     p.popup_menu(&model, p.stack.upcast_ref(), 300.0, y);
                 },
             );

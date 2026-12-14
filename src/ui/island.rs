@@ -199,6 +199,14 @@ struct SelectionCard {
     info: gtk::Label,
 }
 
+/// The first-run card: make Luma the default file manager.
+struct OfferCard {
+    root: gtk::Box,
+    switch: gtk::Switch,
+}
+
+pub type OfferToggle = Rc<dyn Fn(bool, gtk::Switch)>;
+
 pub struct Island {
     /// Overlay child; `island_layout` sizes and places it.
     pub widget: gtk::Box,
@@ -211,6 +219,9 @@ pub struct Island {
     details: gtk::Box,
     place_card: PlaceCard,
     sel_card: SelectionCard,
+    offer_card: OfferCard,
+    /// The offer is waiting for an answer: `(on switch, on dismiss)`.
+    offer: RefCell<Option<(OfferToggle, Rc<dyn Fn()>)>>,
     idle: RefCell<Idle>,
     ops: RefCell<Vec<Rc<OpView>>>,
     next_id: Cell<u64>,
@@ -347,6 +358,54 @@ fn selection_card() -> SelectionCard {
     SelectionCard { root, name, kind, info }
 }
 
+fn offer_card() -> OfferCard {
+    let icon = gtk::Image::from_icon_name(crate::application::app::APP_ID);
+    icon.set_pixel_size(40);
+    icon.set_valign(gtk::Align::Start);
+    icon.add_css_class("fm-island-offer-icon");
+    let title = heading_label();
+    title.set_text("Make Luma your file manager");
+    let body = wrap_label();
+    body.set_text("Open folders, “Show in folder” and Open/Save dialogs from other apps right here.");
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    text.set_hexpand(true);
+    text.append(&title);
+    text.append(&body);
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    head.append(&icon);
+    head.append(&text);
+
+    let label = gtk::Label::new(Some("Default file manager"));
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    label.add_css_class("fm-island-offer-label");
+    let switch = gtk::Switch::new();
+    switch.set_valign(gtk::Align::Center);
+    label.set_mnemonic_widget(Some(&switch));
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    row.add_css_class("fm-island-offer-row");
+    row.append(&label);
+    row.append(&switch);
+
+    let hint = meta_label();
+    hint.set_text("You can change this any time in Settings.");
+    hint.set_hexpand(true);
+    let done = gtk::Button::with_label("Done");
+    done.add_css_class("flat");
+    done.add_css_class("fm-island-quiet");
+    done.set_valign(gtk::Align::Center);
+    let foot = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    foot.append(&hint);
+    foot.append(&done);
+
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    root.add_css_class("fm-island-offer");
+    root.append(&head);
+    root.append(&row);
+    root.append(&foot);
+    OfferCard { root, switch }
+}
+
 impl Island {
     pub fn new() -> Rc<Self> {
         let ring = gtk::DrawingArea::new();
@@ -375,12 +434,15 @@ impl Island {
 
         let place = place_card();
         let sel = selection_card();
+        let offer = offer_card();
         let details = gtk::Box::new(gtk::Orientation::Vertical, 14);
         details.add_css_class("fm-island-details");
         details.set_width_request(CARD_WIDTH);
         details.append(&place.root);
         details.append(&sel.root);
+        details.append(&offer.root);
         sel.root.set_visible(false);
+        offer.root.set_visible(false);
         let details_reveal = gtk::Revealer::new();
         details_reveal.set_transition_type(gtk::RevealerTransitionType::SlideDown);
         details_reveal.set_transition_duration(240);
@@ -415,6 +477,8 @@ impl Island {
             details,
             place_card: place,
             sel_card: sel,
+            offer_card: offer,
+            offer: RefCell::default(),
             idle: RefCell::default(),
             ops: RefCell::default(),
             next_id: Cell::new(1),
@@ -457,8 +521,46 @@ impl Island {
         });
         top.add_controller(click);
         top.set_cursor_from_name(Some("pointer"));
+
+        let w = Rc::downgrade(&this);
+        this.offer_card.switch.connect_state_set(move |sw, on| {
+            let toggle = w.upgrade().and_then(|i| i.offer.borrow().as_ref().map(|(t, _)| t.clone()));
+            match toggle {
+                // The switch settles once the change is made (or reverts).
+                Some(t) => {
+                    sw.set_sensitive(false);
+                    t(on, sw.clone());
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        });
+        let w = Rc::downgrade(&this);
+        if let Some(done) = this.offer_card.root.last_child().and_then(|f| f.last_child()).and_downcast::<gtk::Button>()
+        {
+            done.connect_clicked(move |_| {
+                if let Some(i) = w.upgrade() {
+                    i.set_expanded(false);
+                }
+            });
+        }
         this.refresh();
         this
+    }
+
+    /// Offer to make Luma the default, in an opened card. `toggle` gets the
+    /// switch's new position and the switch, to settle it with `set_state`
+    /// (and make it sensitive again) once done; `dismissed` runs when the card closes.
+    pub fn offer(&self, current: bool, toggle: OfferToggle, dismissed: Rc<dyn Fn()>) {
+        self.offer_card.switch.set_state(current);
+        self.offer_card.switch.set_active(current);
+        *self.offer.borrow_mut() = Some((toggle, dismissed));
+        self.refresh();
+        self.set_expanded(true);
+    }
+
+    fn offering(&self) -> bool {
+        self.offer.borrow().is_some()
     }
 
     /// Close the card when the user clicks anywhere else in `win`.
@@ -532,6 +634,11 @@ impl Island {
             self.widget.remove_css_class("expanded");
         }
         self.details_reveal.set_reveal_child(on);
+        // Closing the card answers the offer; the callback may touch the island.
+        let ended = if on { None } else { self.offer.borrow_mut().take() };
+        if let Some((_, dismissed)) = ended {
+            dismissed();
+        }
         self.refresh();
         self.resized();
         if on {
@@ -906,6 +1013,8 @@ impl Island {
             (title, String::new(), Ring::Alert, "error")
         } else if let Some((t, r)) = summary {
             (t, String::new(), r, if r == Ring::Check { "done" } else { "stopped" })
+        } else if self.offering() {
+            ("Welcome to Luma".to_string(), String::new(), Ring::Hidden, "offer")
         } else {
             let idle = self.idle.borrow();
             let (title, detail, ring) = match &idle.selection {
@@ -944,14 +1053,16 @@ impl Island {
             }
             (title, detail, ring, "idle")
         };
-        for c in ["idle", "message", "running", "error", "done", "stopped"] {
+        for c in ["idle", "message", "running", "error", "done", "stopped", "offer"] {
             if c == state { self.widget.add_css_class(c) } else { self.widget.remove_css_class(c) }
         }
         // Operation rows take the card over; otherwise it describes the
         // selection, or the location when nothing is selected.
         let has_sel = self.idle.borrow().selection.is_some();
-        self.place_card.root.set_visible(!self.has_rows() && !has_sel);
-        self.sel_card.root.set_visible(!self.has_rows() && has_sel);
+        let offering = self.offering() && !self.has_rows();
+        self.offer_card.root.set_visible(offering);
+        self.place_card.root.set_visible(!self.has_rows() && !has_sel && !offering);
+        self.sel_card.root.set_visible(!self.has_rows() && has_sel && !offering);
 
         let text_changed = self.title.text() != title;
         let changed = text_changed || self.pct.text() != pct || self.ring.is_visible() != (ring != Ring::Hidden);
@@ -966,7 +1077,9 @@ impl Island {
         self.pct.set_visible(!pct.is_empty());
         self.ring.set_visible(ring != Ring::Hidden);
         let mode_changed = self.ring_mode.replace(ring) != ring;
-        let tip = if self.has_rows() {
+        let tip = if self.offering() {
+            "Make Luma your file manager"
+        } else if self.has_rows() {
             "Show details"
         } else if has_sel {
             "Show selection details"

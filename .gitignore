@@ -8,3 +8,7 @@ src-pkg/
 *.rpm
 AppDir/
 .fm-build/
+
+# Impeccable / Claude Code local tooling
+.claude/
+.impeccable/

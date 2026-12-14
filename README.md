@@ -61,9 +61,10 @@ Not sure which one? Use the package for your distribution; if there isn't one, u
 | `git` | Git badges and actions inside repositories |
 | `gvfs` and `gvfs-fuse` | Network shares (SFTP, SMB, FTP, WebDAV) and password-protected drives |
 | `rclone` and `fuse3` | Google Drive as a normal folder |
-| `poppler-utils` | PDF pages in Quick Look, page count and author for PDFs |
-| LibreOffice (`libreoffice`) | Word, Excel, PowerPoint and OpenDocument pages in Quick Look (without it, Word and Writer files show their text) |
-| `ffmpeg` | Duration and resolution for videos |
+| `poppler-utils` | PDF pages in Quick Look, page count and author for PDFs, PDF to pictures |
+| LibreOffice (`libreoffice`) | Word, Excel, PowerPoint and OpenDocument pages in Quick Look (without it, Word and Writer files show their text), converting documents |
+| `ffmpeg` | Duration and resolution for videos, converting video and audio |
+| ImageMagick (`imagemagick`) | Converting and resizing pictures |
 | `smartmontools` and `polkit` | Drive health and administrator cleanups in the Disk Manager |
 | `btrfs-progs`, `xfsprogs` | Scrubbing btrfs drives, checking XFS drives |
 | `pacman-contrib` (Arch) | Clearing the package cache |
@@ -71,11 +72,11 @@ Not sure which one? Use the package for your distribution; if there isn't one, u
 
 ```sh
 # Ubuntu / Debian
-sudo apt install git gvfs gvfs-fuse rclone fuse3 poppler-utils ffmpeg smartmontools pkexec
+sudo apt install git gvfs gvfs-fuse rclone fuse3 poppler-utils ffmpeg imagemagick smartmontools pkexec
 # Arch
-sudo pacman -S git gvfs rclone fuse3 poppler ffmpeg gst-plugins-good smartmontools polkit pacman-contrib
+sudo pacman -S git gvfs rclone fuse3 poppler ffmpeg imagemagick gst-plugins-good smartmontools polkit pacman-contrib
 # Fedora
-sudo dnf install git gvfs gvfs-fuse rclone fuse3 poppler-utils smartmontools polkit
+sudo dnf install git gvfs gvfs-fuse rclone fuse3 poppler-utils ImageMagick smartmontools polkit
 ```
 </details>
 
@@ -90,6 +91,8 @@ gh attestation verify <file> --repo shahriar-ridom/luma     # proves it was buil
 ```
 </details>
 
+**Updates** arrive by themselves: when a new release is out, Luma shows what's new and installs it for you with one click (it asks for your password for `.deb`, `.rpm` and Arch packages). You can check any time from the main menu → **Check for Updates…**, or turn the daily check off in **Settings → General → Updates**.
+
 To **uninstall**, remove it the way you installed it (`apt remove luma`, `pacman -R luma`, `dnf remove luma`), delete the AppImage, or run `./install.sh --uninstall` from the tarball.
 
 ## Your first five minutes
@@ -98,7 +101,7 @@ To **uninstall**, remove it the way you installed it (`apt remove luma`, `pacman
 2. **Switch the view** with the four buttons at the top: icons, list, columns or gallery (<kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>4</kbd>).
 3. **Preview anything** – click a file and press <kbd>Space</kbd>. Press it again to close.
 4. **Right-click** a file for everything you can do with it. Rarer actions live under **More**.
-5. **Open the menu** (the **⋯** button, top right) to find new windows and tabs, Undo, Appearance, Connect to Server, Storage, and Keyboard Shortcuts.
+5. **Open the menu** (the **⋯** button, top right) to find new windows and tabs, Connect to Server, Storage, and **Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>).
 
 > **Tip:** you can't break anything by exploring. Deleting moves files to the Trash, and <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes most things.
 
@@ -111,7 +114,7 @@ To **uninstall**, remove it the way you installed it (`apt remove luma`, `pacman
 | **Path bar** | Click any folder in the path to jump there, or press <kbd>Ctrl</kbd>+<kbd>L</kbd> to type a path. |
 | **Filter box** | Type to narrow the folder instantly (<kbd>Ctrl</kbd>+<kbd>F</kbd>). |
 | **View options** (sliders button) | Sort order and showing hidden files. |
-| **Clock button** | Folders and files you opened recently. |
+| **Clock button** | Folders and files you opened recently, by day. Switch between them with the two tabs. |
 | **Status bar** (bottom) | How many items, what's selected, the Git branch, and free space. |
 | **Arrows button** | Appears while Luma is copying or compressing – watch, pause or cancel. |
 
@@ -144,6 +147,13 @@ To **uninstall**, remove it the way you installed it (`apt remove luma`, `pacman
 - **Look inside first:** right-click → **Archive → Browse Contents…**.
 - **Make an archive:** select files, right-click → **Compress…**, pick a name, format (zip, tar.gz, tar.xz, tar.zst, 7z) and how small to make it.
 - **Password-protected archive?** Luma asks for the password when needed.
+
+### Convert and resize files
+
+- **Quick:** right-click → **Convert**, then pick a format. Pictures, video, audio, PDFs and office documents each list what they can become (PNG, JPEG, WebP, AVIF, MP4, WebM, MP3, FLAC, PDF, DOCX, XLSX and more).
+- **The wheel:** select one or more files and press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd>. A wheel of formats opens at the pointer; click one (or press <kbd>1</kbd>–<kbd>8</kbd>). The middle opens Customize.
+- **Customize:** right-click → **Convert → Customize…** to change the size (scale, fit within, crop to fill), the quality, the frame rate, remove sound or metadata, cap the file size ("no bigger than 500 KB"), and choose where the results go.
+- Results go next to the originals under a free name; nothing is ever replaced, and <kbd>Ctrl</kbd>+<kbd>Z</kbd> moves them to the Trash. Converting uses ImageMagick, FFmpeg, LibreOffice and poppler-utils; Luma says which one to install when one is missing.
 
 ### Preview with Quick Look
 
@@ -201,10 +211,14 @@ Open *⋯ menu → **Disk Manager…***, or right-click a drive in the sidebar.
 
 ## Make it yours
 
-- **Light or dark:** *⋯ menu → Appearance*. Luma follows your system by default.
-- **Change any shortcut:** *⋯ menu → Keyboard Shortcuts*. Click a shortcut, press the new keys. <kbd>Backspace</kbd> turns one off.
-- **Your own commands:** *⋯ menu → Custom Actions & Plugins…* adds items to the right-click menu, such as "Open in VS Code" or "Resize image". See the [guide](docs/plugins.md).
-- **Choose your terminal:** Luma uses your default (or `$TERMINAL`). To force one: `sqlite3 ~/.local/share/luma/luma.sqlite "insert or replace into user_preferences values ('terminal','kitty');"`
+Everything below is in **Settings** (*⋯ menu → Settings*, or <kbd>Ctrl</kbd>+<kbd>,</kbd>).
+
+- **Make Luma your file manager:** *General → Default file manager*. Folders and "Show in folder" from other apps open in Luma. Luma also offers this the first time it opens.
+- **Use Luma's Open and Save dialogs:** *General → Open and Save dialogs*. Browsers and other apps then pick and save files in Luma's own window. GTK apps and Firefox notice after you log out and back in.
+- **Light or dark, and icons:** *Appearance*. Luma follows your system by default.
+- **Change any shortcut:** *Shortcuts*. Click a shortcut, press the new keys. <kbd>Backspace</kbd> turns one off.
+- **Your own commands:** *Extensions* adds items to the right-click menu, such as "Open in VS Code" or "Resize image". See the [guide](docs/plugins.md).
+- **Choose your terminal:** *General → Terminal*. Leave it empty to use your default (or `$TERMINAL`).
 
 ### From the command line
 
@@ -214,7 +228,7 @@ luma ~/Pictures ~/Music   # open folders in tabs
 luma ~/Pictures/a.png     # open the folder with the file selected
 ```
 
-Luma also answers "show in folder" requests from browsers and chat apps (when no other file manager is handling them).
+Luma also answers "show in folder" requests from browsers and chat apps: always when it is your file manager, otherwise when no other file manager is handling them.
 
 ## Cheat sheet
 
@@ -225,7 +239,7 @@ Luma also answers "show in folder" requests from browsers and chat apps (when no
 | <kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>4</kbd> Views | <kbd>Ctrl</kbd>+<kbd>H</kbd> Hidden files | <kbd>Ctrl</kbd>+<kbd>D</kbd> Add to Favorites | <kbd>Alt</kbd>+<kbd>Enter</kbd> Properties |
 | <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> Navigate | <kbd>Delete</kbd> Trash | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> New folder | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> Search |
 
-The [full list of shortcuts](docs/shortcuts.md) is also in the app under *⋯ menu → Keyboard Shortcuts*.
+The [full list of shortcuts](docs/shortcuts.md) is also in the app under *Settings → Shortcuts*.
 
 ## Your files are safe
 
@@ -266,6 +280,10 @@ Install <code>bsdtar</code> (<code>libarchive-tools</code> on Ubuntu/Debian, <co
 They need to reach apps as buttons 8 and 9. If a remapping tool (such as <code>input-remapper</code>) is changing them, make sure it passes them through.
 </details>
 
+<details><summary><b>Apps still open another file manager's Open/Save dialog</b></summary>
+Check that <b>Settings → General → Open and Save dialogs</b> is on, then log out and back in: GTK apps and Firefox read the switch when your session starts. Flatpak and Chromium-based apps use it straight away. Qt and KDE apps keep their own dialogs unless they are set to use the portal (<code>QT_QPA_PLATFORMTHEME=xdgdesktopportal</code>). To undo everything by hand, delete <code>~/.config/environment.d/60-luma-file-chooser.conf</code> and the <code>Written by Luma</code> portals.conf in <code>~/.config/xdg-desktop-portal/</code>.
+</details>
+
 <details><summary><b>Where does Luma keep my settings?</b></summary>
 In <code>~/.local/share/luma/</code> (bookmarks, tags, tabs, preferences, plugins). Delete <code>luma.sqlite</code> to reset everything. If you used an earlier build under another name, your data is moved over automatically.
 </details>
@@ -276,7 +294,7 @@ Open an <a href="../../issues">issue</a> and include your distribution, how you 
 
 ## What's not there yet
 
-Luma is young. Planned but not built: an embedded terminal panel, video thumbnails, extra list columns (created date, permissions, owner), selecting files by pattern, and a settings window (preferences are currently edited through menus). The full list is in [docs/development.md](docs/development.md#status-against-the-specification).
+Luma is young. Planned but not built: an embedded terminal panel, video thumbnails, extra list columns (created date, permissions, owner), selecting files by pattern. The full list is in [docs/development.md](docs/development.md#status-against-the-specification).
 
 ## For contributors
 

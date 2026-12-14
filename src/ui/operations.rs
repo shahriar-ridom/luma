@@ -41,6 +41,9 @@ struct Inner {
 #[derive(Clone)]
 pub struct OpsUi(Rc<Inner>);
 
+/// Where a background job leaves its progress: (fraction done, status line).
+pub type JobProgress = Arc<std::sync::Mutex<Option<(f64, String)>>>;
+
 fn plural(n: usize) -> String {
     if n == 1 { "1 item".into() } else { format!("{n} items") }
 }
@@ -141,19 +144,36 @@ impl OpsUi {
         job: impl FnOnce(Arc<AtomicBool>) -> Result<T, E> + Send + 'static,
         done: impl FnOnce(Result<T, E>) + 'static,
     ) {
+        self.run_job_with_progress(title, move |cancel, _| job(cancel), done);
+    }
+
+    /// `run_job` for a job that knows how far along it is: it stores
+    /// (fraction, status) in the shared slot and the island shows it.
+    pub fn run_job_with_progress<R: Send + 'static>(
+        &self,
+        title: &str,
+        job: impl FnOnce(Arc<AtomicBool>, JobProgress) -> R + Send + 'static,
+        done: impl FnOnce(R) + 'static,
+    ) {
         let cancel = Arc::new(AtomicBool::new(false));
         let c = cancel.clone();
         let id = self.0.island.add(title, Rc::new(move || c.store(true, Ordering::Relaxed)), None);
+        let slot: JobProgress = Arc::default();
         let this = self.clone();
+        let seen = slot.clone();
         glib::spawn_future_local(async move {
             let pulse = glib::timeout_add_local(Duration::from_millis(140), {
                 let isl = this.0.island.clone();
                 move || {
-                    isl.progress(id, None, "", None);
+                    let now = seen.lock().ok().and_then(|g| g.clone());
+                    match now {
+                        Some((f, status)) => isl.progress(id, Some(f), &status, None),
+                        None => isl.progress(id, None, "", None),
+                    }
                     glib::ControlFlow::Continue
                 }
             });
-            let res = gio::spawn_blocking(move || job(cancel)).await;
+            let res = gio::spawn_blocking(move || job(cancel, slot)).await;
             pulse.remove();
             this.0.island.finish(id, Outcome::Quiet);
             this.settled();

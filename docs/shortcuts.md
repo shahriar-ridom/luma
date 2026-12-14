@@ -1,6 +1,6 @@
 # Luma keyboard shortcuts
 
-Every shortcut can be changed: main menu → **Keyboard Shortcuts**. Click an entry, press the new keys; <kbd>Backspace</kbd> disables it,
+Every shortcut can be changed: **Settings → Shortcuts** (<kbd>Ctrl</kbd>+<kbd>,</kbd>). Click an entry, press the new keys; <kbd>Backspace</kbd> disables it,
 <kbd>Esc</kbd> cancels. Picking a combination that is already used takes it from the other action. Bare keys such as <kbd>Space</kbd> never
 trigger while you are typing in a text box.
 
@@ -46,11 +46,14 @@ trigger while you are typing in a text box.
 | Properties | `Alt+Enter` |
 | Search files | `Ctrl+Shift+F` |
 | Compress to archive | — |
+| Convert files… | — |
+| Convert wheel | `Ctrl+Shift+Space` |
 | Extract archive here | — |
 | Extract archive to… | — |
 | Browse archive contents | — |
 | Open terminal here | `F4` |
 | Copy path | `Ctrl+Shift+C` |
 
-Fixed keys: <kbd>Enter</kbd> opens (folders navigate, archives extract); in Quick Look, <kbd>Space</kbd>/<kbd>Esc</kbd> close,
+Fixed keys: in the convert wheel, <kbd>1</kbd>–<kbd>8</kbd> pick a format;
+<kbd>Enter</kbd> opens (folders navigate, archives extract); in Quick Look, <kbd>Space</kbd>/<kbd>Esc</kbd> close,
 arrows move, <kbd>Enter</kbd> opens; in the gallery <kbd>←</kbd>/<kbd>→</kbd> step.

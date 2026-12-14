@@ -14,6 +14,9 @@ name="luma-$ver-$arch-linux"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 make install DESTDIR="$stage/$name" PREFIX=/ >/dev/null
+# The prefix is only known at install time, and xdg-desktop-portal ignores
+# ~/.local: Luma's Settings sets up the Open and Save dialogs itself.
+rm -rf "$stage/$name/share/xdg-desktop-portal" "$stage/$name/share/dbus-1"
 install -m755 packaging/linux-binary/install.sh "$stage/$name/install.sh"
 (cd "$stage" && tar -czf "$out/$name.tar.gz" "$name")
 echo "$out/$name.tar.gz"

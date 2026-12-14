@@ -58,11 +58,14 @@ pub const ACTIONS: &[ActionDef] = &[
     a("properties", "Properties", "<Alt>Return"),
     a("search", "Search files", "<Control><Shift>f"),
     a("compress", "Compress to archive", ""),
+    a("convert", "Convert files…", ""),
+    a("convert-wheel", "Convert wheel", "<Control><Shift>space"),
     a("extract-here", "Extract archive here", ""),
     a("extract-to", "Extract archive to…", ""),
     a("browse-archive", "Browse archive contents", ""),
     a("open-terminal", "Open terminal here", "F4"),
     a("copy-path", "Copy path", "<Control><Shift>c"),
+    a("settings", "Settings", "<Control>comma"),
 ];
 
 /// Actions that exist but are not rebindable (menus, internal).
@@ -83,4 +86,5 @@ pub const EXTRA_ACTIONS: &[&str] = &[
     "tab-close-others",
     "shortcuts",
     "about",
+    "check-updates",
 ];

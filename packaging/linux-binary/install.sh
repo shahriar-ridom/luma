@@ -22,8 +22,15 @@ if [ "$uninstall" = 1 ]; then
   rm -rf "$prefix/share/doc/luma" "$prefix/share/licenses/luma"
   echo "Luma removed from $prefix"
 else
-  mkdir -p "$prefix"
-  cp -r "$here/bin" "$here/share" "$prefix/"
+  mkdir -p "$prefix/bin"
+  # Rename the new binary into place instead of writing over the old one: a
+  # running Luma (updating itself) keeps its copy, and cp would fail on it.
+  for f in "$here"/bin/*; do
+    cp "$f" "$prefix/bin/.${f##*/}.new"
+    chmod 755 "$prefix/bin/.${f##*/}.new"
+    mv -f "$prefix/bin/.${f##*/}.new" "$prefix/bin/${f##*/}"
+  done
+  cp -r "$here/share" "$prefix/"
   if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$prefix/share/applications" 2>/dev/null || true
   fi
