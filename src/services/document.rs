@@ -83,21 +83,37 @@ pub fn is_presentation(ct: &str) -> bool {
     ct.contains("presentation") || ct == "application/vnd.ms-powerpoint"
 }
 
-struct Output {
-    stdout: Vec<u8>,
-    stderr: String,
-    ok: bool,
+pub(crate) struct Output {
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+    pub ok: bool,
 }
+
+/// Called with each line of a tool's output instead of keeping it.
+pub(crate) type LineFn = Box<dyn FnMut(&str) + Send>;
 
 /// Run `cmd` in its own session (no controlling terminal, its own process
 /// group), keeping at most `cap` bytes of its output. `missing` names the
 /// package to install when the program is not found.
 fn run(
+    cmd: Command,
+    missing: &'static str,
+    cancel: &AtomicBool,
+    timeout: Duration,
+    cap: u64,
+) -> Result<Output, DocError> {
+    run_lines(cmd, missing, cancel, timeout, cap, None)
+}
+
+/// `run`, handing each line of standard output to `on_line` as it comes
+/// (for progress) instead of keeping it.
+pub(crate) fn run_lines(
     mut cmd: Command,
     missing: &'static str,
     cancel: &AtomicBool,
     timeout: Duration,
     cap: u64,
+    on_line: Option<LineFn>,
 ) -> Result<Output, DocError> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // SAFETY: only `setsid`, which is async-signal-safe, runs between fork and exec.
@@ -111,6 +127,14 @@ fn run(
     let (mut out, mut err) = (child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
     let out_reader = std::thread::spawn(move || {
         let mut v = Vec::new();
+        if let Some(mut f) = on_line {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(&mut out).lines() {
+                let Ok(line) = line else { break };
+                f(&line);
+            }
+            return v;
+        }
         let _ = (&mut out).take(cap).read_to_end(&mut v);
         // Keep draining past the cap so the tool never blocks on a full pipe.
         let _ = std::io::copy(&mut out, &mut std::io::sink());
@@ -149,7 +173,7 @@ fn run(
     }
 }
 
-fn first_line(s: &str) -> String {
+pub(crate) fn first_line(s: &str) -> String {
     s.lines().find(|l| !l.trim().is_empty()).unwrap_or("the preview failed").trim().to_string()
 }
 
@@ -277,8 +301,6 @@ fn prune(dir: &Path, keep: usize) {
 /// Turn an office document into a PDF in Luma's cache (once per version of
 /// the file) and return its path.
 pub fn office_to_pdf(path: &Path, cancel: &AtomicBool) -> Result<PathBuf, DocError> {
-    // One LibreOffice at a time: they share the preview profile.
-    static BUSY: Mutex<()> = Mutex::new(());
     let root = cache_root();
     let docs = root.join("documents");
     let key = cache_key(path).ok_or_else(|| DocError::Failed("can't read the file".into()))?;
@@ -286,44 +308,57 @@ pub fn office_to_pdf(path: &Path, cancel: &AtomicBool) -> Result<PathBuf, DocErr
     if pdf.is_file() {
         return Ok(pdf);
     }
+    // LibreOffice names its output after the input, so each conversion gets its own folder.
+    let out_dir = docs.join(format!("{key}.tmp"));
+    let _ = std::fs::remove_dir_all(&out_dir);
+    let result = std::fs::create_dir_all(&out_dir)
+        .map_err(|e| DocError::Failed(e.to_string()))
+        .and_then(|()| office_convert(path, "pdf", &out_dir, cancel, CONVERT_TIMEOUT))
+        .and_then(|made| match made.into_iter().find(|p| p.extension().is_some_and(|x| x == "pdf")) {
+            Some(made) if !pdf.is_file() => std::fs::rename(made, &pdf).map_err(|e| DocError::Failed(e.to_string())),
+            _ => Ok(()),
+        });
+    let _ = std::fs::remove_dir_all(&out_dir);
+    result?;
+    prune(&docs, KEEP_CONVERTED);
+    if pdf.is_file() { Ok(pdf) } else { Err(DocError::Failed("LibreOffice could not read this document".into())) }
+}
+
+/// Convert `path` with LibreOffice (`filter` as for `--convert-to`) into the
+/// empty folder `out_dir`, in Luma's own locked-down profile. Returns what it made.
+pub fn office_convert(
+    path: &Path,
+    filter: &str,
+    out_dir: &Path,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<Vec<PathBuf>, DocError> {
+    // One LibreOffice at a time: they share the profile.
+    static BUSY: Mutex<()> = Mutex::new(());
     let _turn = BUSY.lock().unwrap_or_else(|e| e.into_inner());
     if cancel.load(Ordering::Relaxed) {
         return Err(DocError::Cancelled);
     }
-    if pdf.is_file() {
-        return Ok(pdf);
-    }
-    let fail = |e: std::io::Error| DocError::Failed(e.to_string());
-    let profile = root.join("office-profile");
-    prepare_profile(&profile).map_err(fail)?;
-    // LibreOffice names its output after the input, so each conversion gets its own folder.
-    let out_dir = docs.join(format!("{key}.tmp"));
-    let _ = std::fs::remove_dir_all(&out_dir);
-    std::fs::create_dir_all(&out_dir).map_err(fail)?;
+    let profile = cache_root().join("office-profile");
+    prepare_profile(&profile).map_err(|e| DocError::Failed(e.to_string()))?;
     let mut profile_url = String::from("-env:UserInstallation=file://");
     profile_url.push_str(&file_url_path(&profile));
     let mut cmd = Command::new("soffice");
     cmd.arg(profile_url)
-        .args(["--headless", "--norestore", "--nolockcheck", "--nodefault", "--convert-to", "pdf", "--outdir"])
-        .arg(&out_dir)
+        .args(["--headless", "--norestore", "--nolockcheck", "--nodefault", "--convert-to", filter, "--outdir"])
+        .arg(out_dir)
         .arg(path);
-    let result = run(cmd, "LibreOffice", cancel, CONVERT_TIMEOUT, 64 * 1024).and_then(|out| {
-        let made = std::fs::read_dir(&out_dir)
-            .ok()
-            .and_then(|rd| rd.flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "pdf")));
-        match made {
-            Some(made) => std::fs::rename(made, &pdf).map_err(fail),
-            None => Err(DocError::Failed(first_line(if out.stderr.trim().is_empty() {
-                "LibreOffice could not read this document"
-            } else {
-                &out.stderr
-            }))),
-        }
-    });
-    let _ = std::fs::remove_dir_all(&out_dir);
-    result?;
-    prune(&docs, KEEP_CONVERTED);
-    Ok(pdf)
+    let out = run(cmd, "LibreOffice", cancel, timeout, 64 * 1024)?;
+    let made: Vec<PathBuf> =
+        std::fs::read_dir(out_dir).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default();
+    if made.is_empty() {
+        return Err(DocError::Failed(first_line(if out.stderr.trim().is_empty() {
+            "LibreOffice could not read this document"
+        } else {
+            &out.stderr
+        })));
+    }
+    Ok(made)
 }
 
 /// Percent-encode a local path for a `file://` URL.

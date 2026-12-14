@@ -218,6 +218,14 @@ window.dialog, window.messagedialog, dialog-host > sheet { background-color: @di
 .fm-island-usage { margin: 4px 0 2px 0; }
 .fm-hdr-item { transition: transform 300ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease; }
 
+/* The first-run offer: one quiet question, one switch. */
+.fm-island-offer-icon { -gtk-icon-shadow: 0 6px 14px alpha(@shadow, 0.3); }
+.fm-island-offer-row { background-color: @track; border-radius: 12px; padding: 8px 12px; box-shadow: inset 0 1px 2px alpha(@shadow, 0.1); }
+.fm-island-offer-label { font-weight: 600; }
+.fm-island button.fm-island-quiet { min-height: 26px; padding: 0 12px; border-radius: 999px; font-weight: 600; color: @accent_text; background-color: transparent; box-shadow: none; border: none; }
+.fm-island button.fm-island-quiet:hover { background-color: @select_tint; }
+.fm-island button.fm-island-quiet:active { background-color: @select_hover; }
+
 /* ── Trash ───────────────────────────────────────────────────────────── */
 .fm-trash-bar { padding: 8px 12px 6px 18px; border-bottom: 1px solid @line; }
 .fm-trash-note { color: @ink_2; font-size: 0.9em; }
@@ -227,9 +235,25 @@ button.fm-trash-empty:hover { background-color: alpha(@destructive_color, 0.1); 
 button.fm-trash-empty:active { background-color: alpha(@destructive_color, 0.18); }
 button.fm-trash-empty:disabled { color: @ink_3; border-color: @line; background-color: transparent; opacity: 0.8; }
 
-/* ── Sidebar: a frosted column ───────────────────────────────────────── */
-.fm-split .sidebar-pane, .fm-split .sidebar-pane > * { background-color: @chrome; box-shadow: none; border: none; }
-.fm-split .sidebar-pane { border-right: 1px solid @rim; box-shadow: 1px 0 0 @line; }
+/* ── Sidebar: a glass panel beside the sheet ─────────────────────────── */
+/* The pane itself is invisible; the scrolled sidebar inside it is the panel,
+   with the sheet's glass and an 8px gutter between the two. */
+.fm-split .sidebar-pane, .fm-split .sidebar-pane > * { background: none; box-shadow: none; border: none; }
+.fm-split .sidebar-pane scrolledwindow.fm-sidebar {
+  background-color: @glass;
+  background-image: linear-gradient(to bottom, @sheet_top, @sheet_bottom);
+  border-radius: 20px;
+  border: 1px solid @rim;
+  margin: 8px 0 16px 16px;
+  box-shadow: 0 1px 0 @rim inset, 0 18px 40px -16px alpha(@shadow, 0.32), 0 2px 6px alpha(@shadow, 0.08);
+}
+scrolledwindow.fm-sidebar > viewport > list { padding: 4px 0 8px 0; }
+/* Collapsed, the panel floats over the sheet: an opaque plate keeps it readable. */
+.fm-split.fm-overlay .sidebar-pane scrolledwindow.fm-sidebar {
+  background-color: @plate; background-image: none; margin: 8px;
+  box-shadow: 0 0 0 1px @line, 0 20px 40px -12px alpha(@shadow, 0.4);
+}
+.fm-split.fm-solo .fm-sheet { margin-left: 16px; }
 .fm-sidebar, .fm-sidebar list { background-color: transparent; }
 .fm-sidebar row { border-radius: 10px; margin: 1px 10px; padding: 0 6px; min-height: 36px; color: @ink; transition: background-color 120ms ease; }
 .fm-sidebar row:hover { background-color: @hover_tint; }
@@ -238,8 +262,8 @@ button.fm-trash-empty:disabled { color: @ink_3; border-color: @line; background-
 .fm-sidebar row:selected image { color: @accent_text; }
 .fm-section { font-size: 0.82em; font-weight: 600; color: @ink_3; }
 
-/* ── Tabs: the active one is a lifted glass chip ─────────────────────── */
-tabbar.fm-tabbar > revealer > box { background-color: transparent; box-shadow: none; border: none; padding: 6px 16px 2px 8px; }
+/* ── Tabs: chips inside the sheet; the active one is lifted ───────────── */
+tabbar.fm-tabbar > revealer > box { background-color: transparent; box-shadow: none; border: none; padding: 8px 10px 0 10px; }
 tabbar.fm-tabbar tab { background: transparent; color: @ink_2; border-radius: 10px; min-height: 30px; margin: 0 2px; transition: background-color 120ms ease; }
 tabbar.fm-tabbar tab:hover { background-color: @hover_tint; }
 tabbar.fm-tabbar tab:selected { background-color: @seg_on; color: @ink; box-shadow: 0 0 0 1px @line, inset 0 1px 0 @rim, 0 3px 8px -3px alpha(@shadow, 0.3); }
@@ -260,6 +284,8 @@ tabbar.fm-tabbar tab button.tab-close-button:hover { color: @ink; background-col
 .fm-crumb-scroll undershoot.left { background-image: linear-gradient(to right, @sheet_solid, alpha(@sheet_solid, 0)); background-size: 20px 100%; background-repeat: no-repeat; }
 .pane-pathbar entry { border-radius: 8px; }
 .fm-status { color: @ink_2; font-size: 0.9em; }
+/* A selection is the one status the accent speaks for. */
+.fm-status.fm-status-sel { color: @accent_text; font-weight: 600; }
 .pane-active .pane-pathbar { box-shadow: inset 0 -2px 0 alpha(@accent, 0.55); border-bottom-color: transparent; }
 
 /* ── File views ──────────────────────────────────────────────────────── */
@@ -317,6 +343,63 @@ popover modelbutton:hover, popover modelbutton:selected { background-color: @sel
 popover modelbutton accelerator { color: @ink_3; }
 popover modelbutton:disabled { color: @ink_3; opacity: 0.7; }
 
+/* ── Convert: the wheel and the dialog's format tiles ────────────────── */
+/* The wheel is its own round plate; the popover around it is invisible. */
+popover.fm-wheel > contents { background: none; border: none; box-shadow: none; padding: 0; }
+.fm-wheel-plate {
+  border-radius: 999px; background-color: @plate; border: 1px solid @rim;
+  box-shadow: 0 0 0 1px @line, 0 18px 40px -10px alpha(@shadow, 0.38);
+}
+popover.fm-wheel button.fm-wheel-item {
+  border-radius: 999px; min-width: 0; min-height: 0; padding: 0; border: none;
+  background-image: none; background-color: @raised; color: @ink; font-weight: 600; font-size: 0.92em;
+  box-shadow: 0 0 0 1px @line, 0 1px 2px alpha(@shadow, 0.14);
+  opacity: 0; transform: scale(0.72);
+  transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1), transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+              background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+popover.fm-wheel.open button.fm-wheel-item { opacity: 1; transform: none; }
+popover.fm-wheel button.fm-wheel-item:hover { background-color: @select_tint; color: @accent_text; box-shadow: 0 0 0 1px @select_edge; }
+popover.fm-wheel button.fm-wheel-item:active { background-color: @select_hover; }
+popover.fm-wheel button.fm-wheel-core {
+  border-radius: 999px; padding: 0; border: none; background-image: none;
+  background-color: @tint; color: @accent_text; box-shadow: inset 0 0 0 1px @select_edge;
+}
+popover.fm-wheel button.fm-wheel-core:hover { background-color: @tint_hi; }
+popover.fm-wheel button.fm-wheel-core:active { background-color: @select_hover; }
+.fm-wheel-title { font-weight: 700; color: @accent_text; }
+.fm-wheel-sub { font-size: 0.78em; color: @ink_2; }
+
+.fm-convert-tiles > flowboxchild { padding: 0; background: none; }
+.fm-convert-tiles button.fm-convert-tile {
+  border-radius: 12px; min-height: 52px; padding: 6px 8px; border: none; background-image: none;
+  background-color: @raised; color: @ink; box-shadow: 0 0 0 1px @line;
+}
+.fm-convert-tiles button.fm-convert-tile:hover { background-color: @raised_hover; }
+.fm-convert-tiles button.fm-convert-tile:checked {
+  background-color: @tint; box-shadow: 0 0 0 1px @select_edge, 0 6px 14px -8px alpha(@accent, 0.5);
+}
+.fm-convert-name { font-weight: 700; }
+.fm-convert-note { font-size: 0.8em; color: @ink_2; }
+.fm-convert-tiles button.fm-convert-tile:checked .fm-convert-name { color: @accent_text; }
+.fm-convert-value { font-feature-settings: "tnum"; color: @ink_2; }
+.fm-convert-bar { padding: 10px 14px; border-top: 1px solid @line; }
+
+/* ── Updates: what’s new, download, install, restart ─────────────────── */
+.fm-update-bar { padding: 10px 14px; border-top: 1px solid @line; }
+.fm-update-title { font-size: 1.2em; font-weight: 700; color: @ink; }
+.fm-update-title.success { color: @success_color; }
+.fm-update-title.error { color: @error_color; }
+.fm-update-meta { color: @ink_2; font-feature-settings: "tnum"; }
+.fm-update-section { font-size: 0.82em; font-weight: 600; color: @ink_3; margin-top: 4px; }
+.fm-update-scroll { background: none; }
+.fm-update-notes { background-color: @glass; border: 1px solid @rim; border-radius: 14px; padding: 14px 16px; box-shadow: 0 0 0 1px @line; }
+.fm-update-notes-text { line-height: 1.35; }
+.fm-update-why { font-size: 0.9em; color: @warning_color; }
+.fm-update-progress trough, .fm-update-progress progress { min-height: 8px; }
+.fm-update button.fm-update-skip { color: @ink_2; }
+.fm-update button.fm-update-skip:hover { color: @ink; background-color: @hover_tint; }
+
 /* ── Drag and drop ───────────────────────────────────────────────────── */
 .drop-hover { background-color: @select_tint; border-radius: 12px; box-shadow: inset 0 0 0 2px alpha(@accent, 0.8); }
 
@@ -350,6 +433,11 @@ window.fm-quick-look { background-color: @ql_bg; color: @ink; }
 .fm-ql-text, textview.fm-ql-text { font-size: 1.02em; color: @ink; background-color: transparent; border: none; box-shadow: none; border-radius: 0; }
 .fm-ql-text > text { background-color: transparent; }
 .fm-ql-name { font-weight: 700; font-size: 1.2em; }
+/* Why a file can't be shown: amber when the user can fix it (a missing tool,
+   a password), red when the preview failed. */
+.fm-ql-note { padding: 8px 14px; border-radius: 14px; font-size: 0.92em; }
+.fm-ql-note.attention { color: @warning_color; background-color: alpha(@warn_fill, 0.14); box-shadow: inset 0 0 0 1px alpha(@warn_fill, 0.35); }
+.fm-ql-note.error { color: @error_color; background-color: alpha(@bad_fill, 0.10); box-shadow: inset 0 0 0 1px alpha(@bad_fill, 0.30); }
 
 /* Documents: sheets of paper on the window's wash. Pages stay white in dark mode. */
 .fm-ql-page {
@@ -418,3 +506,51 @@ levelbar.fm-usage.warn block.filled { background-color: @warn_fill; }
 levelbar.fm-usage.crit block.filled { background-color: @bad_fill; }
 levelbar.fm-usage trough { border-radius: 999px; }
 levelbar.fm-usage block { border-radius: 999px; }
+
+/* ── Segments that carry words (style picker, Recent tabs) ───────────── */
+.fm-seg button.fm-seg-text, .fm-seg.fm-seg-text button { padding: 0 12px; font-weight: 500; }
+.fm-seg button.fm-seg-text:checked, .fm-seg.fm-seg-text button:checked { font-weight: 600; }
+
+/* ── Recent: two tabs, grouped by day ────────────────────────────────── */
+popover.fm-recent > contents { padding: 8px; }
+.fm-recent-head { padding: 2px 2px 4px 2px; }
+button.fm-recent-row { border-radius: 10px; min-height: 44px; padding: 4px 10px; }
+button.fm-recent-row:hover { background-color: @select_tint; }
+button.fm-recent-row:active { background-color: @select_hover; }
+.fm-recent-icon { color: @ink_2; }
+button.fm-recent-row:hover .fm-recent-icon, button.fm-recent-row:hover .fm-recent-name { color: @accent_text; }
+.fm-recent-name { font-weight: 500; color: @ink; }
+.fm-recent-path { font-size: 0.86em; font-weight: 400; color: @ink_2; }
+.fm-recent-time { font-size: 0.84em; font-weight: 400; color: @ink_3; font-feature-settings: "tnum"; }
+button.fm-recent-clear { min-height: 26px; padding: 0 10px; font-size: 0.9em; color: @ink_2; }
+button.fm-recent-clear:hover { color: @ink; }
+.fm-recent-empty-icon { color: @empty_icon; }
+.fm-recent-empty-title { font-weight: 600; color: @ink; }
+
+/* ── Settings ────────────────────────────────────────────────────────── */
+.fm-settings preferencespage > scrolledwindow > viewport > clamp > box { margin-top: 18px; margin-bottom: 24px; }
+.fm-settings preferencesgroup > box > box.header .title, .fm-settings preferencesgroup .heading { font-weight: 700; }
+.fm-settings row.fm-settings-empty .title { color: @ink_2; }
+.fm-settings button.fm-settings-add { color: @accent_text; font-weight: 600; border-radius: 999px; padding: 0 12px; min-height: 28px; }
+.fm-settings button.fm-settings-add:hover { background-color: @select_tint; }
+.fm-settings-note { margin: 10px 4px 0 4px; font-size: 0.9em; color: @ink_2; }
+.fm-settings-note.error { color: @error_color; }
+
+/* ── Open and Save: the chooser window ───────────────────────────────── */
+.fm-chooser-title { font-weight: 700; }
+/* Places: the same glass panel as the main window's sidebar. */
+.fm-chooser-body > scrolledwindow.fm-sidebar {
+  background-color: @glass;
+  background-image: linear-gradient(to bottom, @sheet_top, @sheet_bottom);
+  border-radius: 20px;
+  border: 1px solid @rim;
+  margin: 8px 0 16px 16px;
+  box-shadow: 0 1px 0 @rim inset, 0 18px 40px -16px alpha(@shadow, 0.32), 0 2px 6px alpha(@shadow, 0.08);
+}
+.fm-chooser-body.fm-solo > .fm-sheet { margin-left: 16px; }
+.fm-chooser-bar { padding: 10px 12px 10px 16px; border-top: 1px solid @line; }
+.fm-chooser-bar entry { min-height: 32px; }
+.fm-chooser-label { font-weight: 600; color: @ink_2; }
+.fm-chooser-meta { color: @ink_2; font-feature-settings: "tnum"; }
+columnview.fm-list row:selected .fm-chooser-meta { color: @accent_text; }
+.fm-chooser statuspage.compact .title { font-size: 1.15em; }

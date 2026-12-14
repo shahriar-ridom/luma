@@ -94,6 +94,18 @@ fn fill(page: &gtk::Box, model: &gio::MenuModel, pop: &gtk::Popover, accel_of: &
     }
 }
 
+/// `model` as a menu popover for a `MenuButton` (the header's main menu).
+pub fn for_button(model: &gio::Menu, accel_of: AccelOf) -> gtk::Popover {
+    let pop = gtk::Popover::new();
+    pop.set_has_arrow(false);
+    pop.add_css_class("fm-menu");
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 1);
+    root.set_width_request(250);
+    fill(&root, model.upcast_ref(), &pop, &accel_of);
+    pop.set_child(Some(&root));
+    pop
+}
+
 /// Show `model` as a popover on `parent`, anchored at `at`.
 pub fn popup(parent: &gtk::Widget, model: &gio::Menu, at: gtk::gdk::Rectangle, accel_of: AccelOf) {
     let pop = gtk::Popover::new();

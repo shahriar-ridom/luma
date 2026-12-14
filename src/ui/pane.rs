@@ -54,6 +54,7 @@ pub struct PaneEnv {
 }
 
 mod actions;
+mod convert_actions;
 mod ext_actions;
 mod git_actions;
 
@@ -83,6 +84,10 @@ pub struct Pane {
     path_entry: gtk::Entry,
     zoom: gtk::Scale,
     status: gtk::Label,
+    /// Shown over the view when the folder (or the filter) leaves nothing to show.
+    empty: adw::StatusPage,
+    /// A folder is being read: no empty page until it is done.
+    loading: Cell<bool>,
     free: gtk::Label,
     view: RefCell<String>,
     sort: Cell<(SortKey, bool)>,
@@ -98,6 +103,8 @@ pub struct Pane {
     repo_label: gtk::Label,
     git_gen: Cell<u64>,
     nav_anim: Cell<NavAnim>,
+    /// Where the convert wheel opens, in the view stack.
+    wheel_at: Cell<(f64, f64)>,
     me: Weak<Pane>,
 }
 
@@ -135,6 +142,20 @@ async fn content_type_of(path: &Path) -> String {
 
 /// True when every file lives on the same filesystem as `dest` (a move is then a rename).
 /// Stats files, so call it off the main thread.
+/// The status line: "No items", "1 item", "12 items", or with a selection
+/// "3 of 12 selected · 18.4 MB" (the size only when files are selected).
+fn status_text(total: u32, selected: u32, bytes: i64) -> String {
+    if selected > 0 {
+        let size = if bytes > 0 { format!(" · {}", filesystem::human_size(bytes)) } else { String::new() };
+        return format!("{selected} of {total} selected{size}");
+    }
+    match total {
+        0 => "No items".to_string(),
+        1 => "1 item".to_string(),
+        n => format!("{n} items"),
+    }
+}
+
 fn same_device(files: &[PathBuf], dest: &Path) -> bool {
     let Ok(d) = std::fs::metadata(dest) else { return false };
     files.iter().all(|p| std::fs::symlink_metadata(p).is_ok_and(|m| m.dev() == d.dev()))
@@ -347,7 +368,19 @@ impl Pane {
         root.set_hexpand(true);
         root.append(&path_bar);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        root.append(&stack);
+        // The empty page lies over the view but never takes the pointer, so
+        // drops, paste and the background menu still reach the folder.
+        let empty =
+            adw::StatusPage::builder().icon_name(crate::application::icons::themed("luma-folder-symbolic")).build();
+        empty.add_css_class("compact");
+        empty.add_css_class("fm-empty");
+        empty.set_can_target(false);
+        empty.set_visible(false);
+        let view_layer = gtk::Overlay::new();
+        view_layer.set_child(Some(&stack));
+        view_layer.add_overlay(&empty);
+        view_layer.set_vexpand(true);
+        root.append(&view_layer);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&status_row);
 
@@ -395,6 +428,8 @@ impl Pane {
             path_entry,
             zoom,
             status,
+            empty,
+            loading: Cell::new(false),
             free,
             view: RefCell::new("list".into()),
             sort: Cell::new((SortKey::Name, true)),
@@ -410,6 +445,7 @@ impl Pane {
             repo_label,
             git_gen: Cell::new(0),
             nav_anim: Cell::new(NavAnim::Fade),
+            wheel_at: Cell::new((0.0, 0.0)),
             me: weak,
         }
     }
@@ -627,6 +663,7 @@ impl Pane {
         self.free.set_text("");
         self.repo_label.set_visible(false);
         self.status.set_text("Loading…");
+        self.empty.set_visible(false);
         self.emit(PaneEvent::Navigated);
         self.trash_view.reload();
     }
@@ -652,6 +689,8 @@ impl Pane {
         self.reload_tags();
         self.refresh_git();
         self.status.set_text("Loading…");
+        self.loading.set(true);
+        self.empty.set_visible(false);
         self.emit(PaneEvent::Navigated);
         let (w, p) = (self.me.clone(), path.clone());
         glib::spawn_future_local(async move {
@@ -677,6 +716,7 @@ impl Pane {
             if !this.token.is_current(id) {
                 return;
             }
+            this.loading.set(false);
             match r {
                 Ok(()) => {
                     this.update_status();
@@ -695,17 +735,36 @@ impl Pane {
         });
     }
 
+    /// Show the empty page when a loaded folder has nothing visible: either
+    /// the folder is empty or the filter matches nothing.
+    fn update_empty(&self, visible: u32) {
+        let in_trash = self.stack.visible_child_name().as_deref() == Some("trash");
+        let show = visible == 0 && !self.loading.get() && !in_trash;
+        if show {
+            let query = self.query.borrow().trim().to_string();
+            if query.is_empty() {
+                let name = self.cur_dir().and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()));
+                self.empty.set_title(&name.map_or("This folder is empty".into(), |n| format!("{n} is empty")));
+                self.empty.set_description(Some(
+                    "Drop files here or paste them in. Undo brings back anything moved by mistake.",
+                ));
+                self.empty.set_icon_name(Some(crate::application::icons::themed("luma-folder-symbolic")));
+            } else {
+                self.empty.set_title("No matches");
+                self.empty.set_description(Some(&format!("Nothing in this folder matches \u{201c}{query}\u{201d}.")));
+                self.empty.set_icon_name(Some(crate::application::icons::themed("luma-search-symbolic")));
+            }
+        }
+        self.empty.set_visible(show);
+    }
+
     fn update_status(&self) {
         let total = self.list.visible_count();
         let sel = self.list.selected_count();
-        let text = if sel > 0 {
-            let bytes = self.list.selected_bytes();
-            let extra = if bytes > 0 { format!(" ({})", filesystem::human_size(bytes)) } else { String::new() };
-            format!("{sel} of {total} selected{extra}")
-        } else {
-            format!("{total} items")
-        };
-        self.status.set_text(&text);
+        self.status.set_text(&status_text(total, sel, self.list.selected_bytes()));
+        self.update_empty(total);
+        // A selection is the one status the accent speaks for.
+        if sel > 0 { self.status.add_css_class("fm-status-sel") } else { self.status.remove_css_class("fm-status-sel") }
     }
 
     // ---- live updates ------------------------------------------------------
@@ -1033,8 +1092,17 @@ impl Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_location;
+    use super::{resolve_location, status_text};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn status_line() {
+        assert_eq!(status_text(0, 0, 0), "No items");
+        assert_eq!(status_text(1, 0, 0), "1 item");
+        assert_eq!(status_text(12, 0, 0), "12 items");
+        assert_eq!(status_text(12, 2, 0), "2 of 12 selected");
+        assert!(status_text(12, 3, 18_400_000).starts_with("3 of 12 selected · "));
+    }
 
     #[test]
     fn location_bar_paths() {

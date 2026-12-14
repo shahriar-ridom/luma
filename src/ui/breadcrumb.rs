@@ -1,6 +1,6 @@
 use adw::prelude::*;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
 };
@@ -9,7 +9,7 @@ use std::{
 pub struct Breadcrumb {
     pub widget: gtk::ScrolledWindow,
     row: gtk::Box,
-    on_nav: Rc<dyn Fn(PathBuf)>,
+    on_nav: RefCell<Rc<dyn Fn(PathBuf)>>,
 }
 
 impl Breadcrumb {
@@ -46,13 +46,31 @@ impl Breadcrumb {
         };
         adj.connect_upper_notify(pin.clone());
         adj.connect_page_size_notify(pin);
-        Self { widget, row, on_nav: Rc::new(on_nav) }
+        Self { widget, row, on_nav: RefCell::new(Rc::new(on_nav)) }
     }
 
-    pub fn set_path(&self, path: &Path) {
+    /// Where a click on a crumb goes (for owners built after the crumbs).
+    pub fn set_on_nav(&self, on_nav: impl Fn(PathBuf) + 'static) {
+        *self.on_nav.borrow_mut() = Rc::new(on_nav);
+    }
+
+    fn clear(&self) {
         while let Some(c) = self.row.first_child() {
             self.row.remove(&c);
         }
+    }
+
+    /// One current crumb that is not a folder ("Recent").
+    pub fn set_label(&self, text: &str) {
+        self.clear();
+        let b = gtk::Button::with_label(text);
+        b.add_css_class("flat");
+        b.add_css_class("fm-crumb-current");
+        self.row.append(&b);
+    }
+
+    pub fn set_path(&self, path: &Path) {
+        self.clear();
         let mut acc = PathBuf::from("/");
         let mut parts: Vec<(String, PathBuf)> = vec![("/".into(), acc.clone())];
         if crate::core::operations::trash::is_trash(path) {
@@ -77,7 +95,7 @@ impl Breadcrumb {
             if i == last {
                 b.add_css_class("fm-crumb-current");
             }
-            let cb = self.on_nav.clone();
+            let cb = self.on_nav.borrow().clone();
             b.connect_clicked(move |_| cb(p.clone()));
             self.row.append(&b);
         }

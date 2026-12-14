@@ -151,6 +151,39 @@ fn is_drive_top(dir: &Path) -> bool {
     }
 }
 
+/// The header's main menu: windows and tabs, places to go, tools, then Luma itself.
+/// Appearance, icons and Git live in Settings; the global menu carries them too.
+fn main_menu() -> gio::Menu {
+    let m = gio::Menu::new();
+    let sec = |items: &[(&str, &str)]| {
+        let s = gio::Menu::new();
+        for (label, action) in items {
+            s.append(Some(label), Some(&format!("win.{action}")));
+        }
+        s
+    };
+    m.append_section(None, &sec(&[("New Window", "new-window"), ("New Tab", "new-tab"), ("Split View", "split-view")]));
+    m.append_section(
+        None,
+        &sec(&[
+            ("Connect to Server…", "connect-server"),
+            ("Search Files…", "search"),
+            ("Find Duplicate Files…", "find-duplicates"),
+        ]),
+    );
+    m.append_section(None, &sec(&[("Storage & Disk Usage…", "storage"), ("Disk Manager…", "disk-manager")]));
+    m.append_section(
+        None,
+        &sec(&[
+            ("Settings", "settings"),
+            ("Keyboard Shortcuts", "shortcuts"),
+            ("Check for Updates…", "check-updates"),
+            ("About Luma", "about"),
+        ]),
+    );
+    m
+}
+
 /// System default, Luma's own icons, then every pack installed on the system.
 pub fn icon_pack_menu() -> gio::Menu {
     let m = gio::Menu::new();
@@ -289,40 +322,18 @@ impl WinCtl {
         preview_btn.set_tooltip_text(Some("Quick Look (Space)"));
         preview_btn.set_action_name(Some("win.quick-preview"));
 
-        let main_menu = gio::Menu::new();
-        let s1 = gio::Menu::new();
-        s1.append(Some("New Window"), Some("win.new-window"));
-        s1.append(Some("New Tab"), Some("win.new-tab"));
-        s1.append(Some("Split View"), Some("win.split-view"));
-        main_menu.append_section(None, &s1);
-        let s_edit = gio::Menu::new();
-        s_edit.append(Some("Undo"), Some("win.undo"));
-        s_edit.append(Some("Find Duplicate Files…"), Some("win.find-duplicates"));
-        s_edit.append(Some("Show Git Status"), Some("win.git-enabled"));
-        s_edit.append(Some("Custom Actions & Plugins…"), Some("win.extensions"));
-        main_menu.append_section(None, &s_edit);
-        let theme = gio::Menu::new();
-        for (label, val) in [("System", "default"), ("Light", "light"), ("Dark", "dark")] {
-            let it = gio::MenuItem::new(Some(label), None);
-            it.set_action_and_target_value(Some("win.color-scheme"), Some(&val.to_variant()));
-            theme.append_item(&it);
-        }
-        let s_theme = gio::Menu::new();
-        s_theme.append_submenu(Some("Appearance"), &theme);
-        s_theme.append_submenu(Some("Icon Pack"), &icon_pack_menu());
-        s_theme.append(Some("Toggle Sidebar"), Some("win.toggle-sidebar"));
-        main_menu.append_section(None, &s_theme);
-        let s2 = gio::Menu::new();
-        s2.append(Some("Connect to Server…"), Some("win.connect-server"));
-        s2.append(Some("Storage & Disk Usage…"), Some("win.storage"));
-        s2.append(Some("Disk Manager…"), Some("win.disk-manager"));
-        s2.append(Some("Keyboard Shortcuts"), Some("win.shortcuts"));
-        s2.append(Some("About"), Some("win.about"));
-        main_menu.append_section(None, &s2);
+        // The main menu: built when it opens, so it shows the current shortcuts.
         let menu_btn = gtk::MenuButton::new();
         menu_btn.set_icon_name(crate::application::icons::themed("luma-more-symbolic"));
-        menu_btn.set_menu_model(Some(&main_menu));
         menu_btn.set_tooltip_text(Some("Main menu"));
+        let st = state.clone();
+        menu_btn.set_create_popup_func(move |b| {
+            let st2 = st.clone();
+            b.set_popover(Some(&crate::ui::menu::for_button(
+                &main_menu(),
+                Rc::new(move |id| Some(st2.prefs.accel(id)).filter(|a| !a.is_empty())),
+            )));
+        });
 
         // View options, Quick Look and Recent share one track, like the
         // navigation and view groups on the left.
@@ -354,6 +365,8 @@ impl WinCtl {
         let tab_bar = adw::TabBar::new();
         tab_bar.set_view(Some(&tabs));
         tab_bar.set_autohide(true);
+        // Chips sized to their titles, not stretched across the sheet.
+        tab_bar.set_expand_tabs(false);
 
         // ---- sidebar (callbacks are bound to the controller afterwards) ----------
         let sb_nav: Rc<RefCell<Option<std::rc::Weak<WinCtl>>>> = Rc::default();
@@ -391,18 +404,22 @@ impl WinCtl {
         );
         sidebar.widget.set_width_request(210);
         sidebar.widget.add_css_class("fm-sidebar");
+        // Rows scroll inside the panel's rounded corners.
+        sidebar.widget.set_overflow(gtk::Overflow::Hidden);
 
         let split = adw::OverlaySplitView::new();
         split.add_css_class("fm-split");
         split.set_sidebar(Some(&sidebar.widget));
         let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        // The browsing area is a rounded sheet inset into the window frame.
+        // The browsing area is a rounded glass sheet beside the sidebar panel.
         let sheet = gtk::Box::new(gtk::Orientation::Vertical, 0);
         sheet.add_css_class("fm-sheet");
         sheet.set_overflow(gtk::Overflow::Hidden);
-        sheet.append(&tabs);
+        // Tabs are chips inside the sheet, above the location bar of the
+        // pane they switch, so the sheet reads as one window into the files.
         tab_bar.add_css_class("fm-tabbar");
-        content.append(&tab_bar);
+        sheet.append(&tab_bar);
+        sheet.append(&tabs);
         content.append(&sheet);
         content.set_hexpand(true);
         tabs.set_vexpand(true);
@@ -420,6 +437,17 @@ impl WinCtl {
         split.set_min_sidebar_width(180.0);
         sidebar_btn.set_active(true);
         sidebar_btn.bind_property("active", &split, "show-sidebar").bidirectional().sync_create().build();
+        // Side by side the sidebar is a glass panel of its own; collapsed, it
+        // floats over the sheet and needs an opaque plate to stay readable.
+        // With no panel beside it, the sheet takes even margins on both sides.
+        let panel_classes = |s: &adw::OverlaySplitView| {
+            let set = |on: bool, class: &str| if on { s.add_css_class(class) } else { s.remove_css_class(class) };
+            set(s.is_collapsed(), "fm-overlay");
+            set(s.is_collapsed() || !s.shows_sidebar(), "fm-solo");
+        };
+        panel_classes(&split);
+        split.connect_collapsed_notify(panel_classes);
+        split.connect_show_sidebar_notify(panel_classes);
 
         // Responsive layout: collapse the sidebar into an overlay, then drop
         // secondary header controls as the window narrows.
@@ -489,7 +517,63 @@ impl WinCtl {
         *sb_drop.borrow_mut() = Some(Rc::downgrade(&ctl));
         ctl.wire();
         ctl.apply_shortcuts();
+        ctl.offer_default();
         ctl
+    }
+
+    /// First run: offer, on the island, to make Luma the default file manager.
+    /// Shown once, and not at all when Luma already is the default.
+    fn offer_default(self: &Rc<Self>) {
+        use crate::ui::default_app::{self, OFFERED};
+        if !self.primary || persistence::flag(&self.state.db, OFFERED).is_some() {
+            return;
+        }
+        #[cfg(debug_assertions)]
+        if std::env::var("FM_ISLAND_DEMO").is_ok() {
+            return;
+        }
+        let w = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            // After the window has settled in.
+            glib::timeout_future(std::time::Duration::from_millis(1200)).await;
+            let status = default_app::status().await;
+            let Some(c) = w.upgrade() else { return };
+            if status.file_manager {
+                persistence::set_flag(&c.state.db, OFFERED, "1");
+                return;
+            }
+            let island = c.env.ops.island().clone();
+            let (wt, wd) = (Rc::downgrade(&c), Rc::downgrade(&c));
+            island.offer(
+                false,
+                Rc::new(move |on, sw| {
+                    let Some(c) = wt.upgrade() else { return };
+                    persistence::set_flag(&c.state.db, OFFERED, "1");
+                    glib::spawn_future_local(async move {
+                        let Some(win) = c.win.upgrade() else { return };
+                        let result = default_app::set_everything(win.upcast_ref(), &c.state, on).await;
+                        let island = c.env.ops.island();
+                        match result {
+                            Ok(msg) => {
+                                sw.set_state(on);
+                                island.message(&msg);
+                            }
+                            Err(e) => {
+                                sw.set_state(!on);
+                                sw.set_active(!on);
+                                island.message(&e);
+                            }
+                        }
+                        sw.set_sensitive(true);
+                    });
+                }),
+                Rc::new(move || {
+                    if let Some(c) = wd.upgrade() {
+                        persistence::set_flag(&c.state.db, OFFERED, "1");
+                    }
+                }),
+            );
+        });
     }
 
     fn wire(self: &Rc<Self>) {
@@ -574,6 +658,18 @@ impl WinCtl {
                 }
             });
             win.add_action(&ea);
+
+            // Quick conversions carry the format's extension.
+            let ca = gio::SimpleAction::new("convert-to", Some(glib::VariantTy::STRING));
+            let w = weak.clone();
+            ca.connect_activate(move |_, p| {
+                if let (Some(c), Some(ext)) = (w.upgrade(), p.and_then(|v| v.get::<String>()))
+                    && let Some(pane) = c.active_pane()
+                {
+                    pane.convert_to(&ext);
+                }
+            });
+            win.add_action(&ca);
 
             // Git status can be switched off globally.
             let ga = gio::SimpleAction::new_stateful("git-enabled", None, &self.state.prefs.git_enabled().to_variant());
@@ -826,6 +922,30 @@ impl WinCtl {
         #[cfg(debug_assertions)]
         if let Ok(dir) = std::env::var("FM_ISLAND_DEMO") {
             self.island_demo(PathBuf::from(dir));
+        }
+        // `FM_POPUP=recent` or `FM_POPUP=menu` opens that header popover;
+        // `FM_POPUP=win.<action>` runs a window action (`win.extensions`).
+        #[cfg(debug_assertions)]
+        if let Ok(which) = std::env::var("FM_POPUP") {
+            let w = Rc::downgrade(self);
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+                if let Some(c) = w.upgrade() {
+                    match which.as_str() {
+                        "recent" => c.recent_btn.popup(),
+                        a if a.starts_with("win.") => c.run_action(&a[4..]),
+                        _ => {
+                            let mut n = c.recent_btn.parent().and_then(|p| p.next_sibling());
+                            while let Some(x) = n {
+                                if let Ok(m) = x.clone().downcast::<gtk::MenuButton>() {
+                                    m.popup();
+                                    break;
+                                }
+                                n = x.next_sibling();
+                            }
+                        }
+                    }
+                }
+            });
         }
         #[cfg(debug_assertions)]
         if let Ok(v) = std::env::var("FM_QUICKLOOK") {
@@ -1418,9 +1538,15 @@ impl WinCtl {
             }
             "connect-server" => self.sidebar.connect_dialog(),
             "undo" => self.undo(),
-            "extensions" => {
+            "settings" | "extensions" | "shortcuts" => {
+                use crate::ui::dialogs::settings::{Page, show};
+                let page = match id {
+                    "extensions" => Page::Extensions,
+                    "shortcuts" => Page::Shortcuts,
+                    _ => Page::General,
+                };
                 if let Some(win) = self.win.upgrade() {
-                    crate::ui::dialogs::extensions::show(win.upcast_ref(), self.state.clone(), Rc::new(|| {}));
+                    show(win.upcast_ref(), self.state.clone(), page);
                 }
             }
             "disk-manager" => {
@@ -1494,25 +1620,9 @@ impl WinCtl {
                     self.env.ops.toast("Removed from Favorites");
                 }
             }
-            "shortcuts" => {
+            "check-updates" => {
                 if let Some(win) = self.win.upgrade() {
-                    let app = win.application();
-                    let w = win.clone();
-                    dialogs::shortcuts::show(
-                        win.upcast_ref(),
-                        self.state.clone(),
-                        Rc::new(move || {
-                            if let Some(app) = app.as_ref() {
-                                for win in app.windows() {
-                                    if let Some(fw) = win.downcast_ref::<FmWindow>() {
-                                        fw.apply_shortcuts();
-                                    }
-                                }
-                            } else {
-                                w.apply_shortcuts();
-                            }
-                        }),
-                    );
+                    crate::ui::update::check_now(&win, self.state.clone());
                 }
             }
             "about" => {
@@ -1556,6 +1666,8 @@ impl WinCtl {
                     "compare" => p.compare(),
                     "find-duplicates" => p.find_duplicates(),
                     "compress" => p.compress(),
+                    "convert" => p.convert_dialog(None),
+                    "convert-wheel" => p.open_wheel_here(),
                     "extract-here" => p.extract(true),
                     "extract-to" => p.extract(false),
                     "browse-archive" => p.browse_archive(),
@@ -1641,6 +1753,8 @@ impl WinCtl {
             en(k, repo);
         }
         en("compress", n > 0);
+        en("convert", p.can_convert());
+        en("convert-wheel", p.can_convert());
         let arc = p.archive_selection();
         en("extract-here", arc);
         en("extract-to", arc);
@@ -1682,94 +1796,26 @@ impl WinCtl {
     }
 
     fn build_recent_popover(self: &Rc<Self>) -> gtk::Popover {
-        let col = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        col.set_margin_top(6);
-        col.set_margin_bottom(6);
-        col.set_margin_start(6);
-        col.set_margin_end(6);
-        let pop = gtk::Popover::new();
-        let heading = |t: &str| {
-            let l = gtk::Label::new(Some(t));
-            l.add_css_class("heading");
-            l.set_xalign(0.0);
-            l.set_margin_top(6);
-            l.set_margin_start(6);
-            l
-        };
-        let entry = |p: &Path| {
-            let b = gtk::Button::new();
-            b.add_css_class("flat");
-            let l = gtk::Label::new(Some(&format!(
-                "{}  —  {}",
-                dir_title(p),
-                p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()
-            )));
-            l.set_xalign(0.0);
-            l.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            l.set_max_width_chars(48);
-            b.set_child(Some(&l));
-            b
-        };
-        // Checking that each entry still exists touches the disk (maybe a stale
-        // network mount), so the list fills in once that has run off the main thread.
-        let folders = self.state.db.recent_locations(40).unwrap_or_default();
-        let files = self.state.db.recent_files(40).unwrap_or_default();
-        let loading = gtk::Label::new(Some("Loading…"));
-        col.append(&loading);
-        let (this, col2, pop3) = (self.clone(), col.clone(), pop.clone());
-        glib::spawn_future_local(async move {
-            let checked = gio::spawn_blocking(move || {
-                let folders: Vec<_> = folders.into_iter().filter(|p| p.is_dir()).take(10).collect();
-                let files: Vec<_> = files.into_iter().filter(|p| p.exists()).take(10).collect();
-                (folders, files)
-            })
-            .await;
-            let (folders, files) = checked.unwrap_or_default();
-            let (col, pop, this) = (col2, pop3, this);
-            col.remove(&loading);
-            col.append(&heading("Recent Folders"));
-            if folders.is_empty() {
-                col.append(&gtk::Label::new(Some("Nothing yet")));
-            }
-            for p in folders {
-                let b = entry(&p);
-                let (w, pop2) = (Rc::downgrade(&this), pop.clone());
-                b.connect_clicked(move |_| {
-                    pop2.popdown();
-                    if let Some(pane) = w.upgrade().and_then(|c| c.active_pane()) {
-                        pane.navigate(p.clone());
-                    }
-                });
-                col.append(&b);
-            }
-            col.append(&heading("Recent Files"));
-            if files.is_empty() {
-                col.append(&gtk::Label::new(Some("Nothing yet")));
-            }
-            for p in files {
-                let b = entry(&p);
-                let (w, pop2) = (Rc::downgrade(&this), pop.clone());
-                b.connect_clicked(move |_| {
-                    pop2.popdown();
-                    if let Some(pane) = w.upgrade().and_then(|c| c.active_pane()) {
-                        pane.launch(&p);
-                    }
-                });
-                col.append(&b);
-            }
-        });
-        let sw = gtk::ScrolledWindow::new();
-        sw.set_child(Some(&col));
-        sw.set_propagate_natural_height(true);
-        sw.set_max_content_height(420);
-        sw.set_min_content_width(320);
-        pop.set_child(Some(&sw));
-        pop
+        let (wf, wi) = (Rc::downgrade(self), Rc::downgrade(self));
+        crate::ui::recent::popover(
+            self.state.clone(),
+            Rc::new(move |p| {
+                if let Some(pane) = wf.upgrade().and_then(|c| c.active_pane()) {
+                    pane.navigate(p);
+                }
+            }),
+            Rc::new(move |p| {
+                if let Some(pane) = wi.upgrade().and_then(|c| c.active_pane()) {
+                    pane.launch(&p);
+                }
+            }),
+        )
     }
 
-    /// Rebuild window shortcuts from preferences. Bare printable keys (e.g.
-    /// Space) are handled in the capture phase so list views don't swallow
-    /// them, but never while a text entry has focus.
+    /// Rebuild window shortcuts from preferences. Bare printable keys and
+    /// anything on Space (e.g. Ctrl+Shift+Space) are handled in the capture
+    /// phase so list views don't swallow them, but never while a text entry
+    /// has focus.
     pub fn apply_shortcuts(&self) {
         let Some(win) = self.win.upgrade() else { return };
         for old in self.shortcut_ctrl.take() {
@@ -1786,7 +1832,8 @@ impl WinCtl {
             else {
                 continue;
             };
-            let is_bare = gtk::accelerator_parse(&accel).is_some_and(|(k, m)| m.is_empty() && k.to_unicode().is_some());
+            let is_bare = gtk::accelerator_parse(&accel)
+                .is_some_and(|(k, m)| k == gtk::gdk::Key::space || m.is_empty() && k.to_unicode().is_some());
             if is_bare {
                 let (w, id) = (win.downgrade(), def.id);
                 let action = gtk::CallbackAction::new(move |_, _| {

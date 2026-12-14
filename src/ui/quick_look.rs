@@ -130,6 +130,9 @@ pub struct QuickLook {
     info_name: gtk::Label,
     info_kind: gtk::Label,
     info_detail: gtk::Label,
+    /// Why the file can't be shown (a missing tool, a locked or broken file),
+    /// set apart from the file's details so those stay readable.
+    info_note: gtk::Label,
     archive: Rc<ArchivePreview>,
     document: Rc<DocumentPreview>,
     // chrome
@@ -209,6 +212,13 @@ impl QuickLook {
         info_kind.add_css_class("fm-ql-meta");
         let info_detail = gtk::Label::new(None);
         info_detail.add_css_class("fm-ql-meta");
+        let info_note = gtk::Label::new(None);
+        info_note.add_css_class("fm-ql-note");
+        info_note.set_wrap(true);
+        info_note.set_justify(gtk::Justification::Center);
+        info_note.set_max_width_chars(40);
+        info_note.set_margin_top(10);
+        info_note.set_visible(false);
         let info_page = gtk::Box::new(gtk::Orientation::Vertical, 6);
         info_page.set_valign(gtk::Align::Center);
         info_page.set_halign(gtk::Align::Center);
@@ -221,6 +231,7 @@ impl QuickLook {
         info_page.append(&info_name);
         info_page.append(&info_kind);
         info_page.append(&info_detail);
+        info_page.append(&info_note);
 
         let pages = gtk::Stack::new();
         pages.set_transition_type(gtk::StackTransitionType::Crossfade);
@@ -304,6 +315,7 @@ impl QuickLook {
             info_name,
             info_kind,
             info_detail,
+            info_note,
             archive,
             document,
             bar,
@@ -445,6 +457,7 @@ impl QuickLook {
         self.text.buffer().set_text("");
         self.archive.clear();
         self.document.clear();
+        self.info_note.set_visible(false);
         if let Some(id) = self.bar_timer.take() {
             id.remove();
         }
@@ -595,7 +608,7 @@ impl QuickLook {
                     ms.connect_error_notify(move |s| {
                         let Some(q) = w.upgrade().filter(|q| q.token.get() == id) else { return };
                         if let Some(e) = s.error() {
-                            q.info_detail.set_text(&format!("Can't play: {}", e.message()));
+                            q.show_note(&format!("Can't play: {}", e.message()), false);
                             q.set_kind(Kind::Info);
                             q.settle(440, 400);
                         }
@@ -704,12 +717,28 @@ impl QuickLook {
     /// Fall back to the info card, saying why when there is something to say.
     fn document_failed(self: &Rc<Self>, e: &DocError) {
         if let Some(why) = document_problem(e) {
-            self.info_detail.set_text(&why);
+            // A missing tool or a password needs the user's attention; anything
+            // else is a failure.
+            self.show_note(&why, matches!(e, DocError::Missing(_) | DocError::Locked));
         }
         self.set_kind(Kind::Info);
         if !self.settled.get() {
             self.settle(440, 400);
         }
+    }
+
+    /// Show why the file can't be previewed under its details: amber when the
+    /// user can fix it, red when the preview failed.
+    fn show_note(&self, text: &str, attention: bool) {
+        self.info_note.set_text(text);
+        if attention {
+            self.info_note.remove_css_class("error");
+            self.info_note.add_css_class("attention");
+        } else {
+            self.info_note.remove_css_class("attention");
+            self.info_note.add_css_class("error");
+        }
+        self.info_note.set_visible(true);
     }
 
     /// The card shown for folders, documents and anything without a viewer.

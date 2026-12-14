@@ -78,3 +78,17 @@ pub fn save_plugin_enabled(db: &Database, prefs: &Preferences, id: &str, on: boo
     }
     let _ = db.set_preference(&format!("plugin.{id}.enabled"), if on { "1" } else { "0" });
 }
+
+pub fn save_terminal(db: &Database, prefs: &Preferences, cmd: &str) {
+    *prefs.terminal.borrow_mut() = cmd.to_string();
+    let _ = db.set_preference("terminal", cmd);
+}
+
+/// Small flags and remembered values (first-run offer, previous default app).
+pub fn flag(db: &Database, key: &str) -> Option<String> {
+    db.preferences().unwrap_or_default().into_iter().find(|(k, _)| k == key).map(|(_, v)| v)
+}
+
+pub fn set_flag(db: &Database, key: &str, value: &str) {
+    let _ = db.set_preference(key, value);
+}

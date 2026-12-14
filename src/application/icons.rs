@@ -26,6 +26,7 @@ const ALIASES: &[(&str, &[&str])] = &[
     ("luma-eye-symbolic", &["view-reveal-symbolic", "view-visible-symbolic"]),
     ("luma-forward-symbolic", &["go-next-symbolic"]),
     ("luma-history-symbolic", &["document-open-recent-symbolic"]),
+    ("luma-keyboard-symbolic", &["input-keyboard-symbolic"]),
     ("luma-lock-symbolic", &["changes-prevent-symbolic", "system-lock-screen-symbolic"]),
     ("luma-more-symbolic", &["view-more-symbolic", "open-menu-symbolic"]),
     ("luma-options-symbolic", &["emblem-system-symbolic", "preferences-system-symbolic"]),
