@@ -5,76 +5,88 @@
 <h1 align="center">Luma</h1>
 
 <p align="center">
-  <b>A file manager that feels calm and gets out of your way.</b><br>
-  Fast, beautiful and built for Linux – with the polish of Finder and the power of Dolphin.
+  <b>A fast, native Linux file manager that feels calm and gets out of your way.</b><br>
+  Built in Rust with GTK4 and libadwaita — combining the polish of macOS Finder with the power of Dolphin.
 </p>
 
 <p align="center">
   <a href="../../releases/latest"><b>Download</b></a> ·
   <a href="#get-luma">Install</a> ·
-  <a href="#your-first-five-minutes">Get started</a> ·
-  <a href="#everyday-tasks">How do I…?</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#keyboard-shortcuts">Shortcuts</a> ·
   <a href="#questions-and-fixes">Help</a>
 </p>
 
-<p align="center"><img src="docs/screenshots/list.png" width="780" alt="Luma showing a folder in list view"></p>
-
----
+<p align="center">
+  <img src="docs/screenshots/list.png" width="820" alt="Luma in dark mode showing list view, glass sidebar, tab chips, Git badges, and the Activity Island">
+</p>
 
 ## Why Luma?
 
-- **It looks like it belongs on your desktop.** A clean layout, soft animations, matching icons and both light and dark themes. It follows your system accent colour.
-- **It never makes you wait.** Folders open instantly, thumbnails load quietly in the background, and copying a huge folder never freezes the window.
-- **It protects your files.** Nothing is overwritten without asking, and **Undo** (<kbd>Ctrl</kbd>+<kbd>Z</kbd>) takes back renames, moves, copies and deletes to the Trash.
-- **Everything is built in.** Zip and unzip, search, batch rename, duplicate finder, file compare, Git status, tags, previews, Google Drive and network shares – no extra apps needed.
-- **Keyboard friendly.** Every action has a shortcut, and every shortcut can be changed.
+- **Native & responsive.** Written in Rust on GTK4, libadwaita, and GIO. Folders open instantly, thumbnails load in the background, and heavy file transfers never freeze the window.
+- **Calm, modern design.** A floating glass sidebar, tab chips, light and dark Frost themes, system accent color support, and your choice of system icon packs or Luma's built-in icon family.
+- **Built-in power tools.** Quick Look for media/PDFs/Office docs/archives, a radial Convert Wheel, batch rename, duplicate finder, file compare, Git integration, tags, Disk Manager, Google Drive, and network shares — without hunting for extensions.
+- **Safe by design.** Nothing is silently overwritten, **Undo** (`Ctrl+Z`) reverses renames, moves, copies, conversions, and Trash deletes, commands never run through a shell, and administrator actions always show the exact command and ask via `pkexec`.
+- **Works as your system file manager.** One toggle in Settings makes Luma your default file manager and your desktop's Open/Save file chooser (`xdg-desktop-portal`).
 
-| Icons | Gallery |
-|---|---|
-| ![Icon view with thumbnails](docs/screenshots/grid.png) | ![Gallery view](docs/screenshots/gallery.png) |
+### Screenshots
 
-| Right-click menu | Quick Look (press Space) |
+| Light Mode | Icon View |
 |---|---|
-| ![Context menu](docs/screenshots/context-menu.png) | ![Quick Look preview](docs/screenshots/quick-look.png) |
+| ![Luma in light mode](docs/screenshots/light.png) | ![Icon view with image thumbnails](docs/screenshots/grid.png) |
+
+| Gallery View | Quick Look (`Space`) |
+|---|---|
+| ![Gallery view with large preview and filmstrip](docs/screenshots/gallery.png) | ![Bezel-less Quick Look preview](docs/screenshots/quick-look.png) |
+
+| Context Menu | Convert Wheel (`Ctrl+Shift+Space`) |
+|---|---|
+| ![Custom right-click context menu](docs/screenshots/context-menu.png) | ![Radial Convert Wheel around the pointer](docs/screenshots/convert-wheel.png) |
+
+<p align="center">
+  <img src="docs/screenshots/settings.png" width="760" alt="Luma unified Settings window">
+</p>
 
 ## Get Luma
 
-Grab the file for your system from the **[latest release](../../releases/latest)**.
+Download the package for your system from the **[latest release](../../releases/latest)**.
 
-| You use… | Download | Then run |
+| Distribution | Package | Install command |
 |---|---|---|
 | **Ubuntu, Debian, Mint, Pop!_OS** | `luma_<version>_amd64.deb` | `sudo apt install ./luma_*_amd64.deb` |
 | **Arch, CachyOS, Manjaro, EndeavourOS** | `luma-<version>-1-x86_64.pkg.tar.zst` | `sudo pacman -U luma-*.pkg.tar.zst` |
 | **Fedora** | `luma-<version>-1.<fedora>.x86_64.rpm` | `sudo dnf install ./luma-*.rpm` |
-| **Anything else** | `luma-<version>-x86_64.AppImage` | `chmod +x luma-*.AppImage` then double-click it |
-| **You prefer a plain download** | `luma-<version>-x86_64-linux.tar.gz` | extract it, then `./install.sh` |
+| **Any Linux distro** | `luma-<version>-x86_64.AppImage` | `chmod +x luma-*.AppImage` then run it |
+| **Portable tarball** | `luma-<version>-x86_64-linux.tar.gz` | Extract, then run `./install.sh` |
 
-Not sure which one? Use the package for your distribution; if there isn't one, use the AppImage. ARM computers (Raspberry Pi 5, Apple-silicon Linux) can use the `aarch64` files.
+ARM64 (`aarch64` / `arm64`) builds are also provided for Raspberry Pi 5, Apple-silicon Linux, and other ARM devices.
 
-**What your system needs:** GTK 4.12 and libadwaita 1.5 or newer – that means Ubuntu 24.04, Debian 13, Fedora 40, or any current rolling distribution. Package installs fetch everything for you. The AppImage carries its own copies.
+**System requirements:** GTK 4.12+ and libadwaita 1.5+ (Ubuntu 24.04+, Debian 13+, Fedora 40+, or any current rolling distribution). Distribution packages pull dependencies automatically; the AppImage bundles its own libraries.
 
 <details>
-<summary><b>Optional extras</b> – install these to unlock more features</summary>
+<summary><b>Optional extras</b> — install these to unlock additional built-in features</summary>
 
-| Install | You get |
+| Package | Unlocks |
 |---|---|
-| `git` | Git badges and actions inside repositories |
-| `gvfs` and `gvfs-fuse` | Network shares (SFTP, SMB, FTP, WebDAV) and password-protected drives |
-| `rclone` and `fuse3` | Google Drive as a normal folder |
-| `poppler-utils` | PDF pages in Quick Look, page count and author for PDFs, PDF to pictures |
-| LibreOffice (`libreoffice`) | Word, Excel, PowerPoint and OpenDocument pages in Quick Look (without it, Word and Writer files show their text), converting documents |
-| `ffmpeg` | Duration and resolution for videos, converting video and audio |
-| ImageMagick (`imagemagick`) | Converting and resizing pictures |
-| `smartmontools` and `polkit` | Drive health and administrator cleanups in the Disk Manager |
-| `btrfs-progs`, `xfsprogs` | Scrubbing btrfs drives, checking XFS drives |
-| `pacman-contrib` (Arch) | Clearing the package cache |
-| GStreamer plug-ins (`gst-plugins-good`, `gst-libav`) | Playing audio and video in Quick Look |
+| `git` | Git status badges, branch summary, and Git actions inside repositories |
+| `gvfs`, `gvfs-fuse` | Network shares (SFTP, SMB, FTP, WebDAV) and encrypted/password-protected drives |
+| `rclone`, `fuse3` | Mount Google Drive directly as a local folder |
+| `poppler-utils` | Page-by-page PDF previews in Quick Look, PDF metadata, and PDF-to-image conversion |
+| `libreoffice` | Preview & convert Word, Excel, PowerPoint, OpenDocument, and RTF files (in a locked-down, macro-free profile) |
+| `ffmpeg` | Video duration/resolution metadata and video/audio conversion |
+| `imagemagick` | Image conversion and resizing |
+| `smartmontools`, `polkit` | Drive SMART health diagnostics and administrator cleanups in Disk Manager |
+| `btrfs-progs`, `xfsprogs` | Btrfs scrubs and read-only XFS checks in Disk Manager |
+| `pacman-contrib` (Arch) | Clearing the Arch package cache in Disk Manager |
+| `gst-plugins-good`, `gst-libav` | Audio and video playback in Quick Look and Gallery view |
 
 ```sh
 # Ubuntu / Debian
 sudo apt install git gvfs gvfs-fuse rclone fuse3 poppler-utils ffmpeg imagemagick smartmontools pkexec
-# Arch
+
+# Arch Linux
 sudo pacman -S git gvfs rclone fuse3 poppler ffmpeg imagemagick gst-plugins-good smartmontools polkit pacman-contrib
+
 # Fedora
 sudo dnf install git gvfs gvfs-fuse rclone fuse3 poppler-utils ImageMagick smartmontools polkit
 ```
@@ -83,224 +95,177 @@ sudo dnf install git gvfs gvfs-fuse rclone fuse3 poppler-utils ImageMagick smart
 <details>
 <summary><b>Verify your download</b> (optional)</summary>
 
-Every release includes `SHA256SUMS`:
+Every release ships with `SHA256SUMS` and signed build provenance attestations:
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-gh attestation verify <file> --repo shahriar-ridom/luma     # proves it was built by this project's CI
+gh attestation verify <file> --repo shahriar-ridom/luma
 ```
 </details>
 
-**Updates** arrive by themselves: when a new release is out, Luma shows what's new and installs it for you with one click (it asks for your password for `.deb`, `.rpm` and Arch packages). You can check any time from the main menu → **Check for Updates…**, or turn the daily check off in **Settings → General → Updates**.
+### Automatic Updates
 
-To **uninstall**, remove it the way you installed it (`apt remove luma`, `pacman -R luma`, `dnf remove luma`), delete the AppImage, or run `./install.sh --uninstall` from the tarball.
+Luma checks GitHub for a new release once a day and notifies you with release notes and a one-click **Update** button (or **Skip this version** / **Later**). Downloads are verified against the release's `SHA256SUMS` before installing — using `apt`, `dnf`, or `pacman` (with a polkit password prompt), replacing the AppImage in place, or updating a tarball installation in its prefix — and your open tabs are restored on restart. You can also check manually from **Main Menu → Check for Updates…** or toggle daily checks in **Settings → General → Updates**. Packagers can build with `LUMA_UPDATER=off` to disable self-updates.
 
-## Your first five minutes
+## Features
 
-1. **Open Luma.** It starts in your home folder. Your tabs and window size come back next time.
-2. **Switch the view** with the four buttons at the top: icons, list, columns or gallery (<kbd>Ctrl</kbd>+<kbd>1</kbd> … <kbd>4</kbd>).
-3. **Preview anything** – click a file and press <kbd>Space</kbd>. Press it again to close.
-4. **Right-click** a file for everything you can do with it. Rarer actions live under **More**.
-5. **Open the menu** (the **⋯** button, top right) to find new windows and tabs, Connect to Server, Storage, and **Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>).
+### Browsing, Views & Navigation
 
-> **Tip:** you can't break anything by exploring. Deleting moves files to the Trash, and <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes most things.
+- **Four view modes:** **Grid / Icons** (`Ctrl+1`) with live zoom and background thumbnails, **List** (`Ctrl+2`) with adaptive columns that stay readable in narrow windows, **Column** (`Ctrl+3`) for Finder-style hierarchy browsing, and **Gallery** (`Ctrl+4`) with a large preview, file details, and bottom filmstrip.
+- **Tabs & Split View:** Tabs appear as clean chips above the location bar, restore automatically between sessions, and support reopening closed tabs (`Ctrl+Shift+T`). Press `F3` for dual-pane **Split View**.
+- **Glass Sidebar & Places:** Quick access to Home, Desktop, Documents, Downloads, Pictures, Music, Videos, **Favorites** (`Ctrl+D` to pin any folder, reorderable), **Trash**, mounted **Devices**, **Network** shares, **Google Drive**, and **Tags**. Toggle with `F9`; collapses cleanly on narrow windows.
+- **Breadcrumb & Location Bar:** Click any path segment to jump up, or press `Ctrl+L` to type paths directly (`~`, `~/…`, `file://`, and relative paths all work). Supports back/forward history (`Alt+←`/`Alt+→`) and mouse side buttons.
+- **Instant Filter & Recent History:** Press `Ctrl+F` to filter the current folder as you type. Open **Recent** from the title bar to browse recent folders and files in two tabs, grouped by *Today*, *Yesterday*, *This week*, and *Earlier*.
 
-### A quick tour
+### Activity Island
 
-| Part | What it does |
-|---|---|
-| **Sidebar** (left) | Favourites, your bookmarks, drives, network servers, Google Drive and tags. Drop files on an entry to copy or move them there. Hide it with <kbd>F9</kbd>. |
-| **Back / forward / up** | Also on <kbd>Alt</kbd>+arrow keys and your **mouse's side buttons**. |
-| **Path bar** | Click any folder in the path to jump there, or press <kbd>Ctrl</kbd>+<kbd>L</kbd> to type a path. |
-| **Filter box** | Type to narrow the folder instantly (<kbd>Ctrl</kbd>+<kbd>F</kbd>). |
-| **View options** (sliders button) | Sort order and showing hidden files. |
-| **Clock button** | Folders and files you opened recently, by day. Switch between them with the two tabs. |
-| **Status bar** (bottom) | How many items, what's selected, the Git branch, and free space. |
-| **Arrows button** | Appears while Luma is copying or compressing – watch, pause or cancel. |
+A dynamic pill centered in the title bar keeps everything visible without popup clutter:
+- Shows your current folder's size (measured in the background) or drive free space with a usage ring.
+- Displays your current selection count and total size.
+- Click it for a detail card with a storage bar (**Disk Usage…**) or selected file metadata (**Properties**).
+- Tracks active file copies, moves, archives, and conversions with a live progress ring, transfer speed, ETA, **Pause**, **Cancel**, and **Retry** on errors.
 
-## Everyday tasks
+### Quick Look (`Space`)
 
-### Browse and find things
+Select any file and press `Space` for an instant, bezel-less preview (use arrow keys to step through files, `Enter` to open, `Space` or `Esc` to close):
+- **Images:** Edge-to-edge display over a softly blurred backdrop.
+- **Video:** Aspect-ratio-matched playback (`F` or double-click for fullscreen).
+- **Audio:** Built-in GStreamer player with album art, title/artist tags, seek bar, and ±10s skip controls (also available in Gallery view and the preview panel).
+- **PDFs:** Smooth page-by-page scrolling via `poppler-utils` (up to 300 pages, memory-light, detects password-protected files).
+- **Office & OpenDocument:** Renders Word, Excel, PowerPoint, ODF, and RTF files as pages using an isolated, macro-free LibreOffice profile (falls back to text extraction for Word/Writer without LibreOffice).
+- **Archives:** Inspects `ZIP`, `TAR.*`, `7z`, `RAR`, and `ISO` contents as a collapsible tree with sizes without extracting anything.
+- **Helpful fallbacks:** When a file can't be previewed, Quick Look keeps its metadata and explains why (e.g., a missing optional tool or an encrypted PDF).
 
-- **Many folders at once:** <kbd>Ctrl</kbd>+<kbd>T</kbd> opens a tab, <kbd>Ctrl</kbd>+<kbd>W</kbd> closes it, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd> brings back the one you just closed.
-- **Two folders side by side:** press <kbd>F3</kbd> for **split view**. Each side has its own location, view and sorting.
-- **Favorite folders:** right-click a folder (or empty space for the current folder) and choose **Add to Favorites**, or press <kbd>Ctrl</kbd>+<kbd>D</kbd>. Favorites appear in the sidebar under Home and your user folders. Right-click one to rename or remove it, or drag to reorder.
-- **Search:** <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> searches by name (use `*` as a wildcard), by text *inside* files, by type, size and date, with or without subfolders.
-- **Show hidden files:** <kbd>Ctrl</kbd>+<kbd>H</kbd>.
+### Convert & Resize Files (`Ctrl+Shift+Space`)
 
-### Copy, move and tidy up
+Convert and resize one or many files directly from the file manager without opening another app:
+- **Convert Wheel:** Select files and press `Ctrl+Shift+Space` to summon a radial format wheel right around your cursor. Press `1`–`8` for one-click conversion or click **Customize** in the center.
+- **Supported formats:**
+  - **Images** (via ImageMagick): `PNG`, `JPEG`, `WebP`, `AVIF`, `GIF`, `TIFF`, `BMP`, `ICO`, `PDF`
+  - **Video & Audio** (via FFmpeg): `MP4`, `WebM`, `MKV`, `MOV`, `GIF`, `MP3`, `M4A`, `OGG`, `Opus`, `FLAC`, `WAV`
+  - **PDFs** (via `poppler-utils`): convert pages to images
+  - **Documents** (via LibreOffice): Word, Excel, PowerPoint, and OpenDocument formats
+- **Custom options:** Scale, fit within dimensions, or crop to fill; set image/audio quality and frame rate; strip audio or metadata; set a **target file-size limit** (automatically finds the best quality or bitrate that fits); choose destination folder. Outputs never overwrite existing files, show live progress in the Activity Island, and can be undone.
 
-- **Copy / cut / paste:** <kbd>Ctrl</kbd>+<kbd>C</kbd> / <kbd>X</kbd> / <kbd>V</kbd>. It even works with other apps like Nautilus or Dolphin.
-- **Drag and drop:** drop on a folder, on a sidebar entry, or on empty space. Dragging within a drive **moves**; between drives it **copies**. Hold <kbd>Ctrl</kbd> to always copy.
-- **The island:** the small pill in the middle of the title bar always tells you something. In your Home folder, at `/` or at the top of a drive, it shows the drive's free space, and the ring shows how full the drive is. Inside any other folder, it shows that folder's size, measured in the background, and the ring shows its share of the drive. Click it for the full path, a usage bar and a shortcut to **Disk Usage**. Select a file and it shows the file's name and size; click it for the kind and date and a **Properties** button. While anything is copying, moving, deleting or zipping, it switches to a live progress ring; click it for progress, speed, time left, and pause or cancel. When the work is done it says what happened ("Copied 24 items"). If something failed, it stays open with the reason and a **Retry** button. Short messages like "Path copied" show there too. When it needs more room, the title bar buttons shrink and slide toward the edges.
-- **If a file already exists**, Luma asks: *Replace*, *Skip*, *Keep Both*, or apply your choice to all (*Replace All* / *Skip All*). *Compare* shows which one is newer.
-- **Rename:** <kbd>F2</kbd>. **Select several files and press <kbd>F2</kbd>** to rename them all – find and replace, add a prefix or suffix, number them (`Holiday 01`, `Holiday 02`…) or change case, with a live preview.
-- **Trash:** click **Trash** under Favorites to see everything you've deleted, from every drive, with where it came from and when. Right-click an item to **Restore** it or delete it for good. Right-click **Trash** in the sidebar (or use the button at the top of the Trash) to **Empty Trash**. Dropping files on **Trash** moves them there.
-- **Delete:** <kbd>Delete</kbd> moves to the Trash. <kbd>Shift</kbd>+<kbd>Delete</kbd> deletes for good, after asking.
-- **Changed your mind?** <kbd>Ctrl</kbd>+<kbd>Z</kbd>.
-- **Find duplicate files** and free up space: *⋯ menu → Find Duplicate Files…*. Luma only offers files that are genuinely identical, sends extras to the Trash, and always keeps one copy.
-- **Compare two files:** select both, right-click → **More → Compare Files…**.
+### File Operations, Safety & Archives
 
-### Zip, unzip and archives
+- **Non-destructive by default:** Copy, move, rename, batch rename, and delete run on background threads. Conflicts open a clear dialog instead of silently overwriting. Cross-drive moves delete the source only after the copy succeeds completely.
+- **Undo (`Ctrl+Z`):** Takes back renames, moves, copies, conversions, and moves to Trash.
+- **Unified Trash:** View deleted items from Home and all mounted drives in one place with original paths and deletion dates; restore or permanently delete individually, or empty Trash from the sidebar.
+- **Full Archive Support:** Create archives, extract (`Enter` extracts, or right-click → **Extract Here** / **Extract To…**), browse contents without extracting, and handle encrypted archives with passphrase prompts.
 
-- **Unzip:** double-click or press <kbd>Enter</kbd> on a `.zip`, `.tar.gz`, `.7z`, `.rar` and friends. Luma extracts next to the archive and never overwrites – if there are several items inside, it puts them in a new folder named after the archive.
-- **Look inside first:** right-click → **Archive → Browse Contents…**.
-- **Make an archive:** select files, right-click → **Compress…**, pick a name, format (zip, tar.gz, tar.xz, tar.zst, 7z) and how small to make it.
-- **Password-protected archive?** Luma asks for the password when needed.
+### Search, Duplicates, Compare & Properties
 
-### Convert and resize files
+- **Deep File Search (`Ctrl+Shift+F`):** Search recursively by filename, text content, file type, size, and modified date, with saved query history.
+- **Duplicate Finder:** Scan folders for identical files and safely send duplicates to the Trash while always keeping at least one copy.
+- **File Compare:** Compare two files side by side directly from the context menu or Tools menu.
+- **Rich Properties (`Alt+Enter`):** Inspect EXIF camera data, audio tags, PDF/media metadata, cryptographic checksums, and edit file permissions (without following symlinks).
 
-- **Quick:** right-click → **Convert**, then pick a format. Pictures, video, audio, PDFs and office documents each list what they can become (PNG, JPEG, WebP, AVIF, MP4, WebM, MP3, FLAC, PDF, DOCX, XLSX and more).
-- **The wheel:** select one or more files and press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd>. A wheel of formats opens at the pointer; click one (or press <kbd>1</kbd>–<kbd>8</kbd>). The middle opens Customize.
-- **Customize:** right-click → **Convert → Customize…** to change the size (scale, fit within, crop to fill), the quality, the frame rate, remove sound or metadata, cap the file size ("no bigger than 500 KB"), and choose where the results go.
-- Results go next to the originals under a free name; nothing is ever replaced, and <kbd>Ctrl</kbd>+<kbd>Z</kbd> moves them to the Trash. Converting uses ImageMagick, FFmpeg, LibreOffice and poppler-utils; Luma says which one to install when one is missing.
+### Tags & Git Integration
 
-### Preview with Quick Look
+- **File Tags (`Alt+T`):** Organize files across folders with custom tags and filter them from the sidebar.
+- **Built-in Git Support:** Repositories show inline status badges (`M`, `A`, `D`, `R`, `U`, `!`), a branch and ahead/behind summary in the status bar, and context actions to **Stage**, **Unstage**, **Discard**, **Commit**, **Pull**, and **Push**. Luma disables untrusted repository config hooks (`core.fsmonitor`, `core.hooksPath`, `protocol.ext`) when inspecting folders.
 
-Press <kbd>Space</kbd> on a file. Luma shows images (with camera details), text and code, Markdown, PDFs and office documents page by page, folders, and plays **audio and video automatically**. Use the arrow keys to flip through files, <kbd>Enter</kbd> to open, <kbd>Space</kbd> or <kbd>Esc</kbd> to close. Playback stops the moment you close it.
+### Cloud, Network Shares & Removable Drives
 
-### Organise with tags and Git
+- **Google Drive:** Connect and mount Google Drive folders directly in the sidebar via `rclone` and `fuse3`.
+- **Network Locations (`Ctrl+K`):** Connect to `SFTP`, `SMB`, `FTP`, and `WebDAV` servers through GVfs. Saved connections never store or display passwords in plain text.
+- **Drives & Storage Analysis:** Mount/eject removable USB drives from the sidebar and visualize folder sizes in the **Storage** dialog.
 
-- **Tags:** <kbd>Alt</kbd>+<kbd>T</kbd> adds coloured tags to the selection. They show as dots next to the name, and each tag gets a sidebar entry that lists everything carrying it.
-- **Git:** inside a repository, files show small badges (**M** modified, **A** added, **U** untracked…), the status bar shows your branch, and right-click → **More → Git** can stage, unstage, discard, commit, pull and push.
+### Disk Manager (Cleanup, Health & Schedules)
 
-### See file details
+Open from **Main Menu → Disk Manager…**, the Storage dialog, or by right-clicking a drive in the sidebar:
+- **Cleanup:** Scans Trash, app caches, thumbnails, old logs, package caches, systemd journal, crash dumps, large files, and duplicates. Shows exactly what will be deleted before taking action and reports how much space was freed.
+- **Drive Health:** Reads SATA and NVMe SMART health metrics, runs short self-tests, and triggers read-only filesystem checks (`ext4`, `vfat`, `XFS`) or `btrfs` scrubs.
+- **Scheduled Cleanup:** Optionally enable unattended user-level cleanup on a `systemd` user timer (`luma --cleanup-run`, also runnable manually with `--dry-run`). Administrator actions use `pkexec` from a fixed allowlist and always display the exact command first.
 
-Select a file (or nothing, for the current folder) and press <kbd>Alt</kbd>+<kbd>Enter</kbd>:
+### Desktop Integration (Default File Manager & Open/Save Portal)
 
-- size (folders are measured in the background), dates, owner and permissions
-- photo camera settings, audio tags, PDF and video details
-- **Checksums** (SHA-256, SHA-1, MD5, SHA-512) to verify a download
-- **Permissions** – tick boxes for read/write/execute, optionally for everything inside a folder
+- **Default File Manager:** Toggle **Settings → General → Default file manager** to register Luma as your system folder handler (`mimeapps.list`) and take over "Show in folder" (`org.freedesktop.FileManager1`). Turning it off restores your previous file manager automatically.
+- **System Open & Save Dialogs:** Toggle **Settings → General → Open and Save dialogs** to let browsers, editors, and desktop apps use Luma's own file chooser (powered by Luma's built-in `xdg-desktop-portal` backend, `luma --portal`). Includes the places sidebar, path bar, filter, type filters, New Folder, and overwrite confirmation.
 
-### Terminal and "Open with"
+### Customization, Custom Actions & Plugins
 
-<kbd>F4</kbd> opens a terminal right here. Right-click → **Open With…** picks any app. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> copies the file's path.
+Press `Ctrl+,` to open the unified **Settings** window:
+- **General:** Default file manager, Open/Save portal, default view, hidden files, Git status toggle, preferred terminal emulator, and automatic updates.
+- **Appearance:** Light, Dark, or System color scheme (follows your system accent color) and **Icon Pack** selector (use your system icon theme or Luma's built-in icons).
+- **Shortcuts:** Rebind or disable any keyboard shortcut, organized by category (*Files*, *Edit*, *Go*, *View*, *Windows and tabs*, *Tools*).
+- **Extensions:** Add **Custom Actions** (run directly as argument lists, never through a shell) and enable opt-in declarative **Plugins** (see [docs/plugins.md](docs/plugins.md)).
 
-## Connect to the cloud, servers and drives
+## Keyboard Shortcuts
 
-### Google Drive
+Every shortcut can be customized in **Settings → Shortcuts** (`Ctrl+,`). See [docs/shortcuts.md](docs/shortcuts.md) for the complete list.
 
-1. Install `rclone` and `fuse3` (see [Optional extras](#get-luma)).
-2. In the sidebar choose **Add Google Drive…**, name it, and pick *Full access* or *Read-only*.
-3. Your browser opens so you can sign in to Google. When you return, Drive appears as a normal folder.
+| Action | Shortcut | Action | Shortcut |
+|---|---|---|---|
+| Grid / List / Column / Gallery view | `Ctrl+1` / `2` / `3` / `4` | Quick Look preview | `Space` |
+| New tab / Close tab / Reopen tab | `Ctrl+T` / `Ctrl+W` / `Ctrl+Shift+T` | Convert Wheel | `Ctrl+Shift+Space` |
+| Toggle Split View | `F3` | Filter current folder | `Ctrl+F` |
+| Toggle Sidebar | `F9` | Search files | `Ctrl+Shift+F` |
+| Focus location bar | `Ctrl+L` | Back / Forward / Up | `Alt+←` / `Alt+→` / `Alt+↑` |
+| New folder | `Ctrl+Shift+N` | Rename / Undo | `F2` / `Ctrl+Z` |
+| Move to Trash / Delete permanently | `Delete` / `Shift+Delete` | Properties / Edit tags | `Alt+Enter` / `Alt+T` |
+| Connect to server | `Ctrl+K` | Add to Favorites | `Ctrl+D` |
+| Open terminal here | `F4` | Copy path | `Ctrl+Shift+C` |
+| Toggle hidden files | `Ctrl+H` | Settings | `Ctrl+,` |
 
-Copy, paste, drag and drop and previews all work on it. Luma never sees your Google password; the sign-in is handled by rclone. To disconnect, use the eject button next to the drive; to sign out completely, right-click it → **Remove Account…**. Your files on Drive are never touched.
-
-### Network shares
-
-*⋯ menu → **Connect to Server…*** (<kbd>Ctrl</kbd>+<kbd>K</kbd>) and enter an address such as:
-
-```text
-sftp://you@myserver/home/you       smb://nas/media       ftp://example.com       davs://cloud.example.com/remote.php/webdav
-```
-
-Tick **Remember this server** and it appears in the sidebar for one-click reconnects. Needs `gvfs` and `gvfs-fuse`.
-
-### USB drives and disks
-
-Plugged-in drives appear under **Devices** automatically. Click an unmounted one to mount it, use the eject button to remove it safely. For capacity bars and a "what's using my space?" view, open *⋯ menu → **Storage & Disk Usage…***.
-
-### Disk Manager
-
-Open *⋯ menu → **Disk Manager…***, or right-click a drive in the sidebar.
-
-- **Cleanup:** press **Scan** to see what can be freed: the Trash, application caches, thumbnails, old logs, and (with `polkit`) the package cache, system journal and crash dumps. Tick **Include large files and duplicates** for a slower search of your home folder; those go to the Trash. Unused packages are only listed with a command you can copy. **Review and Clean…** shows exactly what will happen before anything is removed.
-- **Health:** each drive's SMART report, a short self-test, and read-only checks of its filesystems. Reading a drive needs administrator permission (`smartmontools` and `polkit`). Luma shows the exact command and asks every time. It never repairs anything; a drive that must be mounted or unmounted to be checked says so.
-- **Schedule:** turn on **Clean up automatically** to run a cleanup daily, weekly or monthly in the background, even when Luma is closed. It only cleans what you tick, never asks for administrator rights, and keeps anything changed in the last day. **Preview a Run** shows what it would remove right now. You can also run `luma --cleanup-run --dry-run` in a terminal. Turn the switch off to remove the timer.
-
-## Make it yours
-
-Everything below is in **Settings** (*⋯ menu → Settings*, or <kbd>Ctrl</kbd>+<kbd>,</kbd>).
-
-- **Make Luma your file manager:** *General → Default file manager*. Folders and "Show in folder" from other apps open in Luma. Luma also offers this the first time it opens.
-- **Use Luma's Open and Save dialogs:** *General → Open and Save dialogs*. Browsers and other apps then pick and save files in Luma's own window. GTK apps and Firefox notice after you log out and back in.
-- **Light or dark, and icons:** *Appearance*. Luma follows your system by default.
-- **Change any shortcut:** *Shortcuts*. Click a shortcut, press the new keys. <kbd>Backspace</kbd> turns one off.
-- **Your own commands:** *Extensions* adds items to the right-click menu, such as "Open in VS Code" or "Resize image". See the [guide](docs/plugins.md).
-- **Choose your terminal:** *General → Terminal*. Leave it empty to use your default (or `$TERMINAL`).
-
-### From the command line
+## Command Line
 
 ```sh
-luma                      # reopen where you left off
-luma ~/Pictures ~/Music   # open folders in tabs
-luma ~/Pictures/a.png     # open the folder with the file selected
+luma                                      # open Luma (restores previous tabs)
+luma ~/Projects                           # open a specific folder
+luma --portal                             # run the xdg-desktop-portal file chooser backend
+luma --cleanup-run [--dry-run]            # run scheduled user-level Disk Manager cleanup
+RUST_LOG=debug luma                       # run with verbose debug logging
 ```
 
-Luma also answers "show in folder" requests from browsers and chat apps: always when it is your file manager, otherwise when no other file manager is handling them.
-
-## Cheat sheet
-
-| | | | |
-|---|---|---|---|
-| <kbd>Space</kbd> Quick Look | <kbd>F2</kbd> Rename | <kbd>Ctrl</kbd>+<kbd>Z</kbd> Undo | <kbd>F3</kbd> Split view |
-| <kbd>Ctrl</kbd>+<kbd>T</kbd> New tab | <kbd>Ctrl</kbd>+<kbd>L</kbd> Type a path | <kbd>Ctrl</kbd>+<kbd>F</kbd> Filter | <kbd>F4</kbd> Terminal here |
-| <kbd>Ctrl</kbd>+<kbd>1</kbd>–<kbd>4</kbd> Views | <kbd>Ctrl</kbd>+<kbd>H</kbd> Hidden files | <kbd>Ctrl</kbd>+<kbd>D</kbd> Add to Favorites | <kbd>Alt</kbd>+<kbd>Enter</kbd> Properties |
-| <kbd>Alt</kbd>+<kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> Navigate | <kbd>Delete</kbd> Trash | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>N</kbd> New folder | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd> Search |
-
-The [full list of shortcuts](docs/shortcuts.md) is also in the app under *Settings → Shortcuts*.
-
-## Your files are safe
-
-- Luma **never overwrites** a file without you choosing *Replace*.
-- Moving between drives only removes the original **after** everything was copied successfully.
-- Extracting, renaming and compressing pick a new name rather than replace anything.
-- Removing duplicates sends them to the Trash and keeps at least one copy.
-- Changing permissions never follows shortcuts (symlinks) and Luma never asks for administrator rights on its own.
-- Custom commands run directly, not through a shell, and plugins stay **off** until you turn them on.
-
-## Questions and fixes
+## Questions and Fixes
 
 <details><summary><b>Icons look odd or are missing</b></summary>
-Delete <code>~/.cache/luma</code>. Luma recreates its icons on the next start.
+Delete <code>~/.cache/luma</code> and restart Luma so it regenerates its icon cache. You can also switch between your system icon pack and the built-in Luma pack in <b>Settings → Appearance → Icon Pack</b>.
 </details>
 
-<details><summary><b>I picked Light but it stays dark</b></summary>
-Some desktop theming tools write their own <code>~/.config/gtk-4.0/gtk.css</code> that overrides the colours. Luma follows it.
+<details><summary><b>I picked Light mode, but Luma stays dark</b></summary>
+Some desktop theming tools write overrides to <code>~/.config/gtk-4.0/gtk.css</code>, which GTK4 applications inherit. Remove or adjust that override to let Luma control its color scheme.
 </details>
 
 <details><summary><b>Network folders are empty or won't connect</b></summary>
-Install <code>gvfs</code> and <code>gvfs-fuse</code>, then log out and back in so the background service starts.
+Install <code>gvfs</code> and <code>gvfs-fuse</code>, then log out and back in so the GVfs background daemon starts.
 </details>
 
-<details><summary><b>Google Drive says rclone is needed or won't mount</b></summary>
-Install <code>rclone</code> and <code>fuse3</code>. If it still fails, check that <code>fusermount3</code> is installed.
+<details><summary><b>Google Drive won't mount</b></summary>
+Install <code>rclone</code> and <code>fuse3</code>, and verify that <code>fusermount3</code> is available on your <code>PATH</code>.
 </details>
 
 <details><summary><b>Audio or video won't play in Quick Look</b></summary>
-Install GStreamer plug-ins (<code>gst-plugins-good</code>, <code>gst-libav</code>) and your distribution's "GTK 4 media GStreamer" package.
+Install GStreamer plugins (<code>gst-plugins-good</code>, <code>gst-libav</code>) and your distribution's GTK4 GStreamer media package.
 </details>
 
 <details><summary><b>Zip/unzip does nothing</b></summary>
-Install <code>bsdtar</code> (<code>libarchive-tools</code> on Ubuntu/Debian, <code>libarchive</code> on Arch). The Debian, Arch and Fedora packages already depend on it; the AppImage includes it.
-</details>
-
-<details><summary><b>My mouse's back/forward buttons don't work</b></summary>
-They need to reach apps as buttons 8 and 9. If a remapping tool (such as <code>input-remapper</code>) is changing them, make sure it passes them through.
+Install <code>bsdtar</code> (<code>libarchive-tools</code> on Ubuntu/Debian, <code>libarchive</code> on Arch). Official Debian, Arch, Fedora, and AppImage builds include it automatically.
 </details>
 
 <details><summary><b>Apps still open another file manager's Open/Save dialog</b></summary>
-Check that <b>Settings → General → Open and Save dialogs</b> is on, then log out and back in: GTK apps and Firefox read the switch when your session starts. Flatpak and Chromium-based apps use it straight away. Qt and KDE apps keep their own dialogs unless they are set to use the portal (<code>QT_QPA_PLATFORMTHEME=xdgdesktopportal</code>). To undo everything by hand, delete <code>~/.config/environment.d/60-luma-file-chooser.conf</code> and the <code>Written by Luma</code> portals.conf in <code>~/.config/xdg-desktop-portal/</code>.
+Make sure <b>Settings → General → Open and Save dialogs</b> is enabled, then log out and back in (GTK apps and Firefox read <code>~/.config/environment.d</code> at login; Flatpak and Chromium apps pick it up right away). For Qt/KDE apps, set <code>QT_QPA_PLATFORMTHEME=xdgdesktopportal</code>. To revert manually, remove <code>~/.config/environment.d/60-luma-file-chooser.conf</code> and the Luma entry in <code>~/.config/xdg-desktop-portal/</code>.
 </details>
 
-<details><summary><b>Where does Luma keep my settings?</b></summary>
-In <code>~/.local/share/luma/</code> (bookmarks, tags, tabs, preferences, plugins). Delete <code>luma.sqlite</code> to reset everything. If you used an earlier build under another name, your data is moved over automatically.
+<details><summary><b>Where does Luma store its settings and database?</b></summary>
+Everything is stored in <code>~/.local/share/luma/luma.sqlite</code> (bookmarks, tags, tabs, preferences, custom actions, plugins). Delete that file to reset Luma to defaults.
 </details>
 
-<details><summary><b>Something's wrong – how do I report it?</b></summary>
-Open an <a href="../../issues">issue</a> and include your distribution, how you installed Luma, and what you did. Running <code>RUST_LOG=debug luma</code> in a terminal prints helpful details.
+<details><summary><b>Found a bug or want to request a feature?</b></summary>
+Open an <a href="../../issues">issue</a> with your distribution, install method, and steps to reproduce. Attaching output from <code>RUST_LOG=debug luma</code> helps tremendously.
 </details>
 
-## What's not there yet
+## What's Planned
 
-Luma is young. Planned but not built: an embedded terminal panel, video thumbnails, extra list columns (created date, permissions, owner), selecting files by pattern. The full list is in [docs/development.md](docs/development.md#status-against-the-specification).
+Planned features not yet built include an embedded terminal panel, video thumbnails in file views, additional configurable list columns (created date, permissions, owner), and selecting files by pattern. See [docs/development.md](docs/development.md#status-against-the-specification) for the full status matrix.
 
-## For contributors
+## For Contributors
 
-Want to build Luma, add a feature or cut a release? Start with **[docs/development.md](docs/development.md)** – it covers building from source, the architecture, tests, and how the CI and release pipeline work.
+Want to build from source, explore the architecture, or cut a release? Start with **[docs/development.md](docs/development.md)** and **[docs/plugins.md](docs/plugins.md)**.
 
 ## License
 
-Luma is free software, released under the **GNU General Public License v3.0** – see [LICENSE](LICENSE).
-Contact: <info@ridom.dev>.
+Luma is free software released under the **GNU General Public License v3.0** — see [LICENSE](LICENSE).
+Contact: <info@ridom.dev>

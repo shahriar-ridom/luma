@@ -161,7 +161,7 @@ git tag v0.2.0 && git push --follow-tags
 
 ## Status against the specification
 
-Implemented: the whole of phases 1–7 of `SPEC.md` except the items below.
+Implemented: the whole of phases 1–7 of the original product specification except the items below.
 
 | Not implemented yet | Notes |
 |---|---|
