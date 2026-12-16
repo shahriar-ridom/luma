@@ -37,6 +37,16 @@ impl Page {
 
 const VIEWS: [(&str, &str); 4] = [("grid", "Icons"), ("list", "List"), ("column", "Columns"), ("gallery", "Gallery")];
 
+/// Show the new view or hidden-files choice in every open window.
+fn apply_browsing_everywhere(parent: &gtk::Window, view: Option<&str>, hidden: Option<bool>) {
+    let Some(app) = parent.application() else { return };
+    for w in app.windows() {
+        if let Some(fw) = w.downcast_ref::<crate::ui::window::FmWindow>() {
+            fw.apply_browsing(view, hidden);
+        }
+    }
+}
+
 /// Re-read shortcuts in every window (and the global menu's hints).
 fn apply_shortcuts_everywhere(parent: &gtk::Window) {
     let Some(app) = parent.application() else { return };
@@ -179,15 +189,16 @@ fn general(parent: &gtk::Window, state: &Rc<AppState>) -> adw::PreferencesPage {
     }
 
     // ---- browsing ----
-    let browse = group("Browsing", Some("For new tabs and windows."));
+    let browse = group("Browsing", None);
     let view = adw::ComboRow::new();
     view.set_title("Default view");
     view.set_model(Some(&gtk::StringList::new(&VIEWS.map(|(_, l)| l))));
     view.set_selected(VIEWS.iter().position(|(v, _)| *v == state.prefs.view()).unwrap_or(1) as u32);
-    let st = state.clone();
+    let (st, p) = (state.clone(), parent.clone());
     view.connect_selected_notify(move |r| {
         if let Some((v, _)) = VIEWS.get(r.selected() as usize) {
             persistence::save_view(&st.db, &st.prefs, v);
+            apply_browsing_everywhere(&p, Some(v), None);
         }
     });
     browse.add(&view);
@@ -195,8 +206,11 @@ fn general(parent: &gtk::Window, state: &Rc<AppState>) -> adw::PreferencesPage {
     hidden.set_title("Show hidden files");
     hidden.set_subtitle("Names starting with a dot, and backups");
     hidden.set_active(*state.prefs.show_hidden.borrow());
-    let st = state.clone();
-    hidden.connect_active_notify(move |r| persistence::save_hidden(&st.db, &st.prefs, r.is_active()));
+    let (st, p) = (state.clone(), parent.clone());
+    hidden.connect_active_notify(move |r| {
+        persistence::save_hidden(&st.db, &st.prefs, r.is_active());
+        apply_browsing_everywhere(&p, None, Some(r.is_active()));
+    });
     browse.add(&hidden);
     let git = adw::SwitchRow::new();
     git.set_title("Git status");
@@ -216,9 +230,9 @@ fn general(parent: &gtk::Window, state: &Rc<AppState>) -> adw::PreferencesPage {
     let term = adw::EntryRow::new();
     term.set_title("Terminal app (leave empty to detect)");
     term.set_text(&state.prefs.terminal.borrow());
-    term.set_show_apply_button(true);
+    // Saved as you type: an apply button lost the value when Settings closed first.
     let st = state.clone();
-    term.connect_apply(move |r| persistence::save_terminal(&st.db, &st.prefs, r.text().trim()));
+    term.connect_changed(move |r| persistence::save_terminal(&st.db, &st.prefs, r.text().trim()));
     term_group.add(&term);
     page.add(&term_group);
     page.add(&updates(state));

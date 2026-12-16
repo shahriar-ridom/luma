@@ -477,6 +477,8 @@ pub fn open(
     // Handlers only hold weak references: the window keeps the chooser alive.
     let keep = RefCell::new(Some(this.clone()));
     window.connect_destroy(move |_| drop(keep.borrow_mut().take()));
+    // Enter anywhere that does not take it itself means Open (or Save).
+    window.set_default_widget(Some(&this.accept));
     window.present();
     // Development aid: `FM_CHOOSER_ACCEPT=1` presses the primary button.
     #[cfg(debug_assertions)]
@@ -508,6 +510,7 @@ impl Chooser {
         self.filter_model.connect_items_changed(move |_, _, _, _| {
             if let Some(c) = m() {
                 c.update_empty();
+                c.focus_first_row();
             }
         });
         let m = me.clone();
@@ -529,6 +532,10 @@ impl Chooser {
             else {
                 return;
             };
+            // Enter on a row that only has keyboard focus picks that row.
+            if !c.selection.is_selected(pos) {
+                c.selection.select_item(pos, true);
+            }
             c.activate(&info);
         });
 
@@ -580,6 +587,26 @@ impl Chooser {
                 c.go(Place::Folder(p), true);
                 c.path_stack.set_visible_child_name("crumbs");
                 c.view.grab_focus();
+            } else if p.is_file()
+                && let Some(dir) = p.parent().map(Path::to_path_buf)
+            {
+                // A pasted file path: pick it (or, saving, use its name there).
+                match c.req.mode {
+                    Mode::Open { directory: false, .. } => {
+                        let _ = c.state.db.record_file(&p);
+                        let uris = vec![gio::File::for_path(&p).uri().to_string()];
+                        c.finish(Answer::Picked { uris, filter: c.current_filter() });
+                    }
+                    Mode::Save { .. } => {
+                        c.go(Place::Folder(dir), true);
+                        c.path_stack.set_visible_child_name("crumbs");
+                        if let Some(n) = p.file_name() {
+                            c.name.set_text(&n.to_string_lossy());
+                        }
+                        c.accept();
+                    }
+                    _ => e.add_css_class("error"),
+                }
             } else {
                 e.add_css_class("error");
             }
@@ -894,6 +921,20 @@ impl Chooser {
         };
         if let Some(p) = parent {
             self.go(Place::Folder(p), true);
+        }
+    }
+
+    /// Put keyboard focus on the first row once there is one. Focus on the
+    /// list itself goes nowhere: Enter did nothing, and Down left the list
+    /// for the Cancel button, so Down then Enter cancelled the dialog.
+    fn focus_first_row(&self) {
+        if self.filter_model.n_items() == 0 {
+            return;
+        }
+        let Some(f) = gtk::prelude::GtkWindowExt::focus(&self.window) else { return };
+        let view: &gtk::Widget = self.view.upcast_ref();
+        if &f == view || f.parent().as_ref() == Some(view) {
+            self.view.scroll_to(0, None, gtk::ListScrollFlags::FOCUS, None);
         }
     }
 

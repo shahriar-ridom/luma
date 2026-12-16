@@ -4,6 +4,15 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.7.1] - 2026-12-16
+
+- **Fixed:** Open and Save dialogs never appeared once they were switched on. Browsers' upload buttons and other apps' file pickers did nothing. At sign-in `xdg-desktop-portal` starts Luma's backend and waits for it, while the backend's GTK and libadwaita startup asked that same portal for desktop settings. Each waited on the other until D-Bus gave up after 25 seconds, and the portal then ran the whole session without a file chooser. The backend no longer asks any portal for anything, so the portal comes up at once with Luma's dialogs.
+- **Fixed:** in the Open dialog, Enter did nothing and Down then Enter cancelled it. Keyboard focus sat on the file list instead of a file, so Down moved it out to Cancel. The first file now takes focus once the folder loads, Enter opens the file it is on, and Open is the default button.
+- The Open and Save dialogs accept a full file path in the location bar (<kbd>Ctrl</kbd>+<kbd>L</kbd>): opening picks that file, saving goes to its folder and uses its name, and still asks before replacing.
+- **Fixed:** in Settings, **Default view** and **Show hidden files** now change the folders already open in every window, not only tabs opened later.
+- **Fixed:** the Settings terminal is saved as you type. Before, it was saved only after pressing Enter or the small ✓, and closing Settings first lost it.
+- **Fixed:** toggle buttons outside the header bar never looked pressed, so **Settings → Appearance** didn't show whether System, Light or Dark was chosen. The generic button style outranked the pressed style; it no longer does.
+
 ## [0.7.0] - 2026-12-14
 
 - Updates: Luma checks GitHub for a new release once a day and, when there is one, shows what's new and offers to install it. **Update** downloads the file built for your installation, checks it against the release's `SHA256SUMS`, installs it and offers to restart; your tabs come back. **Skip this version** and **Later** do what they say. Also in the main menu (**Check for Updates…**) and **Settings → General → Updates**, where the daily check can be turned off.

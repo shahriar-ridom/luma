@@ -116,6 +116,14 @@ impl FmWindow {
             c.apply_shortcuts();
         }
     }
+
+    /// Show every open folder with this view and/or hidden-files setting
+    /// (Settings changed it).
+    pub fn apply_browsing(&self, view: Option<&str>, hidden: Option<bool>) {
+        if let Some(c) = self.imp().ctl.borrow().clone() {
+            c.apply_browsing(view, hidden);
+        }
+    }
 }
 
 /// Storage facts gathered for one folder.
@@ -1461,6 +1469,20 @@ impl WinCtl {
             p.set_hidden(v);
         }
         persistence::save_hidden(&self.state.db, &self.state.prefs, v);
+        self.sync_header();
+    }
+
+    fn apply_browsing(&self, view: Option<&str>, hidden: Option<bool>) {
+        for t in self.tab_list.borrow().iter() {
+            for p in t.panes.borrow().iter() {
+                if let Some(v) = view {
+                    p.set_view(v);
+                }
+                if let Some(h) = hidden {
+                    p.set_hidden(h);
+                }
+            }
+        }
         self.sync_header();
     }
 

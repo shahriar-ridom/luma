@@ -73,8 +73,9 @@ button:not(.flat):not(.suggested-action):not(.destructive-action):not(.circular)
 button:not(.flat):not(.suggested-action):not(.destructive-action):not(.circular):not(.close):active {
   background-image: none; background-color: @pressed; box-shadow: inset 0 1px 2px alpha(@shadow, 0.2), 0 0 0 1px @line;
 }
-/* A latched button: tinted, accent legend. */
-button:not(.flat):not(.suggested-action):not(.circular):checked {
+/* A latched button: tinted, accent legend. Same :not() list as the raised
+   rule plus :checked, so it outranks it. */
+button:not(.flat):not(.suggested-action):not(.destructive-action):not(.circular):not(.close):checked {
   color: @accent_text; background-image: none; background-color: @tint; border-color: @rim;
   box-shadow: 0 0 0 1px @select_edge;
 }
@@ -119,15 +120,15 @@ button.destructive-action:active { background-color: alpha(@destructive_bg_color
 
 /* Grouped: a recessed track holding flat segments. */
 .fm-seg { background-color: @track; border-radius: 12px; padding: 3px; box-shadow: inset 0 1px 2px alpha(@shadow, 0.12); }
-.fm-seg button, headerbar.fm-header.fm-header .fm-seg button:not(.suggested-action):not(.circular):not(.close) {
+.fm-seg button:not(.flat):not(.suggested-action):not(.destructive-action):not(.circular):not(.close), headerbar.fm-header.fm-header .fm-seg button:not(.suggested-action):not(.circular):not(.close) {
   background-image: none; background-color: transparent; border: 1px solid transparent; box-shadow: none;
   min-width: 28px; min-height: 26px; padding: 0 6px; border-radius: 9px; color: @ink_2;
 }
-.fm-seg button:hover, headerbar.fm-header.fm-header .fm-seg button:not(.suggested-action):not(.circular):not(.close):hover { background-color: @raised; color: @ink; }
-.fm-seg button:checked, headerbar.fm-header.fm-header .fm-seg button:not(.suggested-action):not(.circular):not(.close):checked {
+.fm-seg button:not(.flat):not(.suggested-action):not(.destructive-action):not(.circular):not(.close):hover, headerbar.fm-header.fm-header .fm-seg button:not(.suggested-action):not(.circular):not(.close):hover { background-color: @raised; color: @ink; }
+.fm-seg button:not(.flat):not(.suggested-action):not(.destructive-action):not(.circular):not(.close):checked, headerbar.fm-header.fm-header .fm-seg button:not(.suggested-action):not(.circular):not(.close):checked {
   background-color: @seg_on; color: @accent_text; border-color: transparent; box-shadow: 0 1px 3px alpha(@shadow, 0.22), inset 0 1px 0 @rim;
 }
-.fm-seg button:disabled, headerbar.fm-header.fm-header .fm-seg button:not(.suggested-action):not(.circular):not(.close):disabled { color: @ink_3; opacity: 0.45; background-color: transparent; }
+.fm-seg button:not(.flat):not(.suggested-action):not(.destructive-action):not(.circular):not(.close):disabled, headerbar.fm-header.fm-header .fm-seg button:not(.suggested-action):not(.circular):not(.close):disabled { color: @ink_3; opacity: 0.45; background-color: transparent; }
 
 /* ── Inputs ──────────────────────────────────────────────────────────── */
 entry, spinbutton, passwordentry, textview, dropdown > button {

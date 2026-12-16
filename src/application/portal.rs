@@ -231,7 +231,34 @@ impl Backend {
     }
 }
 
+/// `GDK_DEBUG` with portals switched off and every other flag kept.
+fn without_portals(gdk_debug: &str) -> String {
+    gdk_debug
+        .split([',', ':', ' '])
+        .filter(|f| !f.is_empty() && *f != "portals" && *f != "no-portals")
+        .chain(["no-portals"])
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// This process *is* a portal backend. `xdg-desktop-portal` starts it while
+/// it is itself starting, and waits for it before it answers anyone. If GTK
+/// or libadwaita here asked a portal for settings during startup, both
+/// sides would wait on each other until D-Bus gives up (25 s), and the
+/// portal would come up with no file chooser at all for the session.
+/// Luma's own setting `GDK_DEBUG=portals` makes that certain.
+fn keep_off_portals() {
+    let gdk_debug = without_portals(&std::env::var("GDK_DEBUG").unwrap_or_default());
+    // SAFETY: called first thing in `run`, before GTK or GIO start any thread.
+    unsafe {
+        std::env::remove_var("GTK_USE_PORTAL");
+        std::env::set_var("GDK_DEBUG", gdk_debug);
+        std::env::set_var("ADW_DISABLE_PORTAL", "1");
+    }
+}
+
 pub fn run() -> glib::ExitCode {
+    keep_off_portals();
     // Same id as Luma, so the window carries Luma's name and icon and
     // window rules written for Luma apply. Not unique: the main app keeps
     // the name on the bus.
@@ -289,6 +316,14 @@ mod tests {
             d.insert_value(k, v);
         }
         d.end()
+    }
+
+    #[test]
+    fn portals_are_switched_off() {
+        assert_eq!(without_portals(""), "no-portals");
+        assert_eq!(without_portals("portals"), "no-portals");
+        assert_eq!(without_portals("events,portals:misc"), "events,misc,no-portals");
+        assert_eq!(without_portals("no-portals"), "no-portals");
     }
 
     #[test]
