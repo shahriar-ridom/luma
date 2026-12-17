@@ -49,7 +49,15 @@
 
 ## Get Luma
 
-Download the package for your system from the **[latest release](../../releases/latest)**.
+Copy this into a terminal. It picks the right package for your distribution, checks it against the release's `SHA256SUMS`, and installs it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/shahriar-ridom/luma/main/install.sh | sh
+```
+
+Ubuntu, Debian, Fedora and Arch-based systems get their native package (you'll be asked for your password once). openSUSE and other distributions get the portable tarball in `~/.local`, and systems whose GTK is too old (such as Ubuntu 22.04) get the AppImage. Run the same command again to update. Add options after `sh -s --`, for example `... | sh -s -- --appimage` (`--tarball`, `--version 0.7.1` and `--dry-run` work too). You can [read the script](install.sh) first.
+
+Or download the package for your system from the **[latest release](../../releases/latest)** yourself.
 
 | Distribution | Package | Install command |
 |---|---|---|

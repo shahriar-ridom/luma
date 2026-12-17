@@ -1,0 +1,88 @@
+name: Install script
+
+# Runs install.sh the way a user would (`curl ... | sh`, as a normal user with sudo) on each
+# distribution it supports, against the latest published release.
+on:
+  push:
+    branches: [main]
+    paths: [install.sh, .github/workflows/install-script.yml]
+  pull_request:
+    paths: [install.sh, .github/workflows/install-script.yml]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck --shell=sh install.sh
+
+  install:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Ubuntu 24.04 (.deb)
+            image: ubuntu:24.04
+            setup: apt-get update && apt-get install -y curl sudo
+            expect: deb
+          - name: Debian 13 (.deb)
+            image: debian:trixie
+            setup: apt-get update && apt-get install -y curl sudo
+            expect: deb
+          - name: Ubuntu 22.04 (too old, AppImage)
+            image: ubuntu:22.04
+            setup: apt-get update && apt-get install -y curl sudo
+            expect: appimage
+          - name: Fedora (.rpm)
+            image: fedora:latest
+            setup: dnf install -y curl sudo
+            expect: rpm
+          - name: Arch Linux (pacman)
+            image: archlinux:latest
+            setup: pacman -Syu --noconfirm curl sudo
+            expect: pacman
+          - name: openSUSE Tumbleweed (tarball)
+            image: opensuse/tumbleweed:latest
+            setup: zypper --non-interactive install curl sudo
+            expect: tarball
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare a normal user with sudo
+        run: |
+          ${{ matrix.setup }}
+          useradd -m tester
+          echo 'tester ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/tester
+      - name: Install with the one-line command
+        run: sudo -u tester -H sh -c "cd && cat '$GITHUB_WORKSPACE/install.sh' | sh"
+      - name: Check the install
+        run: |
+          home=/home/tester
+          case "${{ matrix.expect }}" in
+            deb) dpkg -s luma | grep -q '^Status: install ok installed'; bin=/usr/bin/luma ;;
+            rpm) rpm -q luma; bin=/usr/bin/luma ;;
+            pacman) pacman -Q luma; bin=/usr/bin/luma ;;
+            tarball) bin=$home/.local/bin/luma ;;
+            appimage)
+              bin=$home/.local/bin/luma
+              test -f "$home/.local/share/applications/dev.ridom.Luma.desktop"
+              grep -q "^Exec=\"$bin\"" "$home/.local/share/applications/dev.ridom.Luma.desktop"
+              ;;
+          esac
+          test -x "$bin"
+          if [ "${{ matrix.expect }}" != appimage ]; then
+            ldd "$bin" > ldd.txt
+            if grep 'not found' ldd.txt; then exit 1; fi
+          fi
+          echo "luma installed at $bin"
+      - name: Run it again (update path)
+        run: sudo -u tester -H sh -c "cd && cat '$GITHUB_WORKSPACE/install.sh' | sh"
