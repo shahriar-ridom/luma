@@ -328,7 +328,7 @@ install_packages() { # PACKAGES...
 # Finds a Rust new enough for this source (rust-version in Cargo.toml). Sets $cargo.
 find_cargo() { # [quiet]
 	for c in "$(command -v cargo 2>/dev/null)" "${HOME:-/nonexistent}/.cargo/bin/cargo"; do
-		[ -n "$c" ] && [ -x "$c" ] || continue
+		if [ -z "$c" ] || [ ! -x "$c" ]; then continue; fi
 		rustc="${c%/cargo}/rustc"
 		[ -x "$rustc" ] || rustc=$(command -v rustc 2>/dev/null) || continue
 		have=$("$rustc" --version 2>/dev/null | cut -d' ' -f2)
