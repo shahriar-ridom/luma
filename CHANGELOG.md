@@ -4,6 +4,10 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+- One-line install: `curl -fsSL https://raw.githubusercontent.com/shahriar-ridom/luma/main/install.sh | sh` installs the right release file for the distribution (`.deb` through apt, `.rpm` through dnf, the Arch package through pacman, the portable tarball on openSUSE and others, the AppImage where GTK is too old), checked against `SHA256SUMS`. On musl systems (Alpine, Void musl) and other CPUs it builds the release from source, and `--source` does that anywhere. Running it again updates Luma. A new workflow runs it on Ubuntu, Debian, Fedora, Arch, openSUSE, Alpine and Void.
+
 ## [0.7.1] - 2026-12-16
 
 - **Fixed:** Open and Save dialogs never appeared once they were switched on. Browsers' upload buttons and other apps' file pickers did nothing. At sign-in `xdg-desktop-portal` starts Luma's backend and waits for it, while the backend's GTK and libadwaita startup asked that same portal for desktop settings. Each waited on the other until D-Bus gave up after 25 seconds, and the portal then ran the whole session without a file chooser. The backend no longer asks any portal for anything, so the portal comes up at once with Luma's dialogs.
