@@ -9,6 +9,8 @@
 #   openSUSE                            the GTK libraries through zypper, then the portable tarball
 #   anything else                       the portable tarball in ~/.local, or the AppImage when
 #                                       the system's GTK 4 or libadwaita is missing or too old
+#   musl (Alpine, Void musl ...) or     built from source, since no prebuilt build runs there
+#   a CPU other than x86_64 / ARM64
 #
 # Every download is checked against the release's SHA256SUMS before it is installed. Packages
 # ask for your password once (sudo or doas); the tarball and AppImage install for your user only.
@@ -17,6 +19,8 @@
 # Options (when piping, pass them after `sh -s --`, for example `... | sh -s -- --appimage`):
 #   --appimage         install the AppImage instead of a package
 #   --tarball          install the portable tarball instead of a package
+#   --source           build from source and install it to ~/.local
+#   -y, --yes          install build tools without asking first (for --source)
 #   --version X.Y.Z    install that release instead of the latest
 #   --dry-run          show what would be installed and change nothing
 #   -h, --help         show this help
@@ -45,6 +49,8 @@ Install Luma, picking the right package for this Linux distribution.
 Options (when piping, pass them after 'sh -s --'):
   --appimage         install the AppImage instead of a package
   --tarball          install the portable tarball instead of a package
+  --source           build from source and install it to ~/.local
+  -y, --yes          install build tools without asking first (for --source)
   --version X.Y.Z    install that release instead of the latest
   --dry-run          show what would be installed and change nothing
   -h, --help         show this help
@@ -184,11 +190,18 @@ install_tarball() {
 	dir="$tmp/${asset%.tar.gz}"
 	[ -f "$dir/install.sh" ] || die "The tarball has no install.sh."
 	sh "$dir/install.sh" --prefix "$prefix"
-	# The tarball uses the system's libraries. Name any that are missing, so they can be added.
-	if command -v ldd >/dev/null 2>&1; then
-		missing=$(ldd "$prefix/bin/luma" 2>/dev/null | sed -n 's/^[[:space:]]*\([^[:space:]]*\) => not found.*/\1/p' | tr '\n' ' ' | sed 's/ $//')
-		if [ -n "$missing" ]; then
-			warn "Luma needs these libraries, which aren't installed: $missing"
+	check_libs
+}
+
+# The tarball and a build from source use the system's libraries. Name any that are missing.
+check_libs() {
+	command -v ldd >/dev/null 2>&1 || return 0
+	missing=$(ldd "$prefix/bin/luma" 2>/dev/null | sed -n 's/^[[:space:]]*\([^[:space:]]*\) => not found.*/\1/p' | tr '\n' ' ' | sed 's/ $//')
+	if [ -n "$missing" ]; then
+		warn "Luma needs these libraries, which aren't installed: $missing"
+		if [ "$method" = source ]; then
+			warn "Install them with your package manager."
+		else
 			warn "Install them with your package manager, or use the AppImage instead: add --appimage."
 		fi
 	fi
@@ -235,14 +248,195 @@ install_suse_libs() {
 		warn "zypper couldn't install every library Luma needs."
 }
 
+# --- building from source --------------------------------------------------------------------
+
+# True when version $1 is at least $2, comparing numbers part by part (1.88.0 >= 1.88).
+version_at_least() { # HAVE WANT
+	have=$1 want=$2
+	while [ -n "$want" ]; do
+		h=$(printf '%s' "${have%%.*}" | tr -cd 0-9)
+		w=$(printf '%s' "${want%%.*}" | tr -cd 0-9)
+		[ "${h:-0}" -gt "${w:-0}" ] && return 0
+		[ "${h:-0}" -lt "${w:-0}" ] && return 1
+		case "$have" in *.*) have=${have#*.} ;; *) have="" ;; esac
+		case "$want" in *.*) want=${want#*.} ;; *) want="" ;; esac
+	done
+	return 0
+}
+
+# Asks on the terminal, since the script itself may be arriving on standard input.
+confirm() { # QUESTION
+	[ "$yes" = 1 ] && return 0
+	(exec </dev/tty) 2>/dev/null || return 1
+	printf '%s [Y/n] ' "$1" >/dev/tty
+	read -r answer </dev/tty || return 1
+	case "$answer" in "" | [Yy]*) return 0 ;; *) return 1 ;; esac
+}
+
+# What the build still needs, as a list for people to read. Empty when nothing is missing.
+build_needs() {
+	needs=""
+	command -v cc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1 || needs="$needs, a C compiler"
+	command -v make >/dev/null 2>&1 || needs="$needs, make"
+	if command -v pkg-config >/dev/null 2>&1; then
+		pkg-config --atleast-version=4.12 gtk4 2>/dev/null || needs="$needs, GTK 4.12+ development files"
+		pkg-config --atleast-version=1.5 libadwaita-1 2>/dev/null || needs="$needs, libadwaita 1.5+ development files"
+		pkg-config --exists sqlite3 2>/dev/null || needs="$needs, SQLite development files"
+		pkg-config --exists gstreamer-1.0 2>/dev/null || needs="$needs, GStreamer development files"
+	else
+		needs="$needs, pkg-config, development files for GTK 4.12+, libadwaita 1.5+, SQLite and GStreamer"
+	fi
+	command -v bsdtar >/dev/null 2>&1 || needs="$needs, bsdtar (libarchive)"
+	say "${needs#, }"
+}
+
+# The packages that give the build what it needs, for the package managers we know.
+# Sets $pm and $pkgs; $rustpkg is the distribution's Rust, used only when no Rust is installed.
+build_packages() {
+	pm="" pkgs="" rustpkg=""
+	if command -v apt-get >/dev/null 2>&1; then
+		# Debian's and Ubuntu's Rust is usually older than Luma needs, so a temporary one is used.
+		pm=apt pkgs="build-essential pkg-config libgtk-4-dev libadwaita-1-dev libsqlite3-dev libgstreamer1.0-dev gstreamer1.0-plugins-base libarchive-tools shared-mime-info"
+	elif command -v dnf >/dev/null 2>&1; then
+		pm=dnf rustpkg=cargo pkgs="gcc make pkgconf-pkg-config gtk4-devel libadwaita-devel sqlite-devel gstreamer1-devel gstreamer1-plugins-base bsdtar shared-mime-info"
+	elif command -v pacman >/dev/null 2>&1; then
+		pm=pacman rustpkg=rust pkgs="base-devel gtk4 libadwaita sqlite gstreamer gst-plugins-base libarchive shared-mime-info"
+	elif command -v zypper >/dev/null 2>&1; then
+		pm=zypper rustpkg=cargo pkgs="gcc make pkgconf-pkg-config gtk4-devel libadwaita-devel sqlite3-devel gstreamer-devel gstreamer-plugins-base bsdtar shared-mime-info"
+	elif command -v apk >/dev/null 2>&1; then
+		pm=apk rustpkg=cargo pkgs="build-base findutils pkgconf gtk4.0-dev libadwaita-dev sqlite-dev gstreamer-dev gst-plugins-base libarchive-tools shared-mime-info"
+	elif command -v xbps-install >/dev/null 2>&1; then
+		pm=xbps rustpkg=cargo pkgs="base-devel pkg-config gtk4-devel libadwaita-devel sqlite-devel gstreamer1-devel gst-plugins-base1 bsdtar shared-mime-info"
+	fi
+	if [ -n "$rustpkg" ] && ! find_cargo quiet; then pkgs="$pkgs $rustpkg"; fi
+}
+
+install_packages() { # PACKAGES...
+	case "$pm" in
+	apt)
+		as_root env DEBIAN_FRONTEND=noninteractive apt-get update -q || warn "apt-get update reported a problem."
+		as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$@"
+		;;
+	dnf) as_root dnf install -y "$@" ;;
+	pacman) as_root pacman -S --needed --noconfirm "$@" ;;
+	zypper) as_root zypper --non-interactive install --no-recommends "$@" ;;
+	apk) as_root apk add "$@" ;;
+	xbps) as_root xbps-install -Sy "$@" ;;
+	esac
+}
+
+# Finds a Rust new enough for this source (rust-version in Cargo.toml). Sets $cargo.
+find_cargo() { # [quiet]
+	for c in "$(command -v cargo 2>/dev/null)" "${HOME:-/nonexistent}/.cargo/bin/cargo"; do
+		[ -n "$c" ] && [ -x "$c" ] || continue
+		rustc="${c%/cargo}/rustc"
+		[ -x "$rustc" ] || rustc=$(command -v rustc 2>/dev/null) || continue
+		have=$("$rustc" --version 2>/dev/null | cut -d' ' -f2)
+		if [ -n "$have" ] && version_at_least "$have" "${rustver:-1.88}"; then
+			cargo=$c
+			return 0
+		fi
+		[ "${1:-}" = quiet ] || say "Found Rust $have, but Luma needs ${rustver:-1.88} or newer."
+	done
+	return 1
+}
+
+# Downloads rustup into the build folder and installs a Rust toolchain there. It is deleted
+# with the build folder, so nothing is left in your home.
+temporary_rust() {
+	case "$(uname -m)" in
+	x86_64 | amd64) cpu=x86_64 ;;
+	aarch64 | arm64) cpu=aarch64 ;;
+	riscv64) cpu=riscv64gc ;;
+	ppc64le) cpu=powerpc64le ;;
+	s390x | loongarch64 | i686) cpu=$(uname -m) ;;
+	i386 | i586) cpu=i686 ;;
+	*) die "Rust ${rustver:-1.88}+ is needed to build Luma. Install it from https://rustup.rs and run this again." ;;
+	esac
+	triple="$cpu-unknown-linux-$libc"
+	url="https://static.rust-lang.org/rustup/dist/$triple/rustup-init"
+	step "Downloading a temporary Rust toolchain ($triple)"
+	fetch "$url" "$build/rustup-init" || die "Couldn't download rustup for $triple. Install Rust from https://rustup.rs and run this again."
+	fetch "$url.sha256" "$build/rustup-init.sha256" || die "Couldn't download rustup's checksum."
+	[ "$(sha256_of "$build/rustup-init")" = "$(cut -d' ' -f1 "$build/rustup-init.sha256")" ] ||
+		die "rustup failed its checksum. Nothing was installed."
+	chmod 755 "$build/rustup-init"
+	RUSTUP_HOME="$build/rustup" CARGO_HOME="$build/cargo" \
+		"$build/rustup-init" -y --quiet --profile minimal --no-modify-path --default-toolchain stable ||
+		die "rustup couldn't install Rust."
+	export RUSTUP_HOME="$build/rustup" CARGO_HOME="$build/cargo"
+	cargo="$build/cargo/bin/cargo"
+	# rustup's musl Rust links statically by default, which GTK can't do.
+	[ "$libc" = musl ] && export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=-crt-static"
+	return 0
+}
+
+install_source() {
+	tag="v$release"
+	build=$(mktemp -d "${TMPDIR:-/tmp}/luma-build.XXXXXX")
+	step "Downloading Luma's source code ($tag)"
+	# GitHub's archive of the release tag. Cargo.lock pins every crate and its checksum.
+	fetch "https://github.com/$REPO/archive/refs/tags/$tag.tar.gz" "$build/source.tar.gz" ||
+		die "Couldn't download the source code for $tag."
+	mkdir "$build/source"
+	tar -xzf "$build/source.tar.gz" -C "$build/source"
+	src=$(find "$build/source" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+	[ -f "$src/Cargo.toml" ] || die "The source archive for $tag has no Cargo.toml."
+	rustver=$(sed -n 's/^rust-version *= *"\(.*\)"/\1/p' "$src/Cargo.toml" | head -n 1)
+
+	# Build tools and libraries, from the package manager when we know it.
+	needs=$(build_needs)
+	build_packages
+	if [ -n "$needs" ] || { [ -n "$rustpkg" ] && ! find_cargo quiet; }; then
+		[ -n "$pm" ] || die "To build Luma, first install: ${needs:-Rust ${rustver:-1.88}+}. Then run this again."
+		[ -n "$needs" ] && say "The build needs: $needs."
+		# shellcheck disable=SC2086 # $pkgs is a list of package names
+		confirm "Install these with $pm: $pkgs?" ||
+			die "Not installing build tools. Run this again with --yes to install them, or install them yourself: $pkgs"
+		step "Installing build tools with $pm"
+		# shellcheck disable=SC2086
+		install_packages $pkgs || die "$pm couldn't install the build tools."
+		needs=$(build_needs)
+		[ -z "$needs" ] || die "Still missing after the install: $needs. Luma needs GTK 4.12+ and libadwaita 1.5+, which this system may not have yet."
+	fi
+
+	if ! find_cargo; then
+		confirm "Download a temporary Rust toolchain (about 300 MB) for this build? It's deleted afterwards." ||
+			die "Not downloading Rust. Install Rust ${rustver:-1.88}+ from https://rustup.rs, or add --yes."
+		temporary_rust
+	fi
+	# Keep downloaded crates in the build folder too, unless you use your own Rust setup.
+	case "$cargo" in "${HOME:-/nonexistent}/.cargo/"*) ;; *) export CARGO_HOME="${CARGO_HOME:-$build/cargo}" ;; esac
+
+	step "Building Luma $release (this takes a few minutes)"
+	# Updates come from this script, so the built-in updater (which installs prebuilt files) is off.
+	(cd "$src" && LUMA_UPDATER=off CARGO_TARGET_DIR="$build/target" "$cargo" build --release --locked) ||
+		die "The build failed. The messages above say why."
+
+	prefix=$(user_prefix)
+	step "Installing Luma to $prefix"
+	stage="$build/stage"
+	(cd "$src" && make install DESTDIR="$stage" PREFIX=/ BINARY="$build/target/release/luma") >/dev/null ||
+		die "Couldn't lay out the built files."
+	# Same layout as the portable tarball: the portal files need a system prefix, and Luma's
+	# Settings sets up the Open and Save dialogs itself.
+	rm -rf "$stage/share/xdg-desktop-portal" "$stage/share/dbus-1"
+	sh "$src/packaging/linux-binary/install.sh" --help >/dev/null 2>&1 || die "The source has no tarball installer."
+	cp "$src/packaging/linux-binary/install.sh" "$stage/install.sh"
+	sh "$stage/install.sh" --prefix "$prefix"
+	check_libs
+}
+
 # --- main ------------------------------------------------------------------------------------
 
 main() {
-	method="" version="${LUMA_VERSION:-}" dry_run=0
+	method="" version="${LUMA_VERSION:-}" dry_run=0 yes=0 build=""
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--appimage) method=appimage ;;
 		--tarball) method=tarball ;;
+		--source) method=source ;;
+		-y | --yes) yes=1 ;;
 		--version)
 			[ $# -ge 2 ] || die "--version needs a version, such as 0.7.1"
 			version=$2
@@ -260,13 +454,23 @@ main() {
 	done
 
 	[ "$(uname -s)" = Linux ] || die "Luma runs on Linux only."
+	# Prebuilt Luma is for glibc on x86_64 and ARM64. Anything else is built from source.
+	prebuilt=1 libc=gnu
 	case "$(uname -m)" in
 	x86_64 | amd64) arch=x86_64 debarch=amd64 ;;
 	aarch64 | arm64) arch=aarch64 debarch=arm64 ;;
-	*) die "Luma has builds for x86_64 and ARM64 (aarch64), not $(uname -m)." ;;
+	*) arch=$(uname -m) debarch="" prebuilt=0 ;;
 	esac
 	if ls /lib/ld-musl-* >/dev/null 2>&1; then
-		die "Luma's builds need glibc, and this system uses musl (Alpine and similar). See $RELEASES/latest"
+		libc=musl prebuilt=0
+	fi
+	if [ "$prebuilt" = 0 ] && [ "$method" != source ]; then
+		if [ "$libc" = musl ]; then
+			say "Luma's prebuilt files need glibc and this system uses musl, so Luma will be built from source."
+		else
+			say "There's no prebuilt Luma for $arch, so it will be built from source."
+		fi
+		method=source
 	fi
 
 	id=$(os_field ID)
@@ -290,7 +494,7 @@ main() {
 	esac
 
 	tmp=$(mktemp -d "${TMPDIR:-/tmp}/luma-install.XXXXXX")
-	trap 'rm -rf "$tmp"' EXIT
+	trap 'rm -rf "$tmp"; [ -z "$build" ] || rm -rf "$build"' EXIT
 	trap 'exit 130' INT TERM
 	chmod 755 "$tmp" # apt reads the .deb as its own sandbox user
 
@@ -320,11 +524,18 @@ main() {
 	case "$method" in
 	tarball) asset=$(asset_matching "^luma-.*-$arch-linux\\.tar\\.gz\$") ;;
 	appimage) asset=$(asset_matching "^luma-.*-$arch\\.AppImage\$") ;;
+	source) asset="" ;;
 	esac
-	[ -n "$asset" ] || die "This release has no $method for $arch. See $RELEASES"
+	[ -n "$asset" ] || [ "$method" = source ] || die "This release has no $method for $arch. See $RELEASES"
 
 	release=$(sum_names | sed -n 's/^luma-\([0-9][^-]*\)-.*-linux\.tar\.gz$/\1/p' | head -n 1)
-	say "Luma ${release:-installer}: ${name:-Linux} ($arch), installing $asset"
+	[ -n "$release" ] || [ "$method" != source ] || release=$version
+	[ -n "$release" ] || [ "$method" != source ] || die "Couldn't tell which version to build. Add --version X.Y.Z."
+	if [ "$method" = source ]; then
+		say "Luma $release: ${name:-Linux} ($arch), building it from source"
+	else
+		say "Luma ${release:-installer}: ${name:-Linux} ($arch), installing $asset"
+	fi
 	if [ "$dry_run" = 1 ]; then
 		say "Dry run: nothing was downloaded or installed."
 		exit 0
@@ -341,6 +552,7 @@ main() {
 		install_tarball
 		;;
 	appimage) install_appimage ;;
+	source) install_source ;;
 	*) die "Unknown install method: $method" ;;
 	esac
 
@@ -352,7 +564,11 @@ main() {
 		*) say "To run 'luma' from a terminal, add $bindir to your PATH (for example in ~/.profile)." ;;
 		esac
 	fi
-	say "Luma checks for updates once a day. To update by hand, run this command again."
+	if [ "$method" = source ]; then
+		say "To update Luma, run this command again: it builds the new release."
+	else
+		say "Luma checks for updates once a day. To update by hand, run this command again."
+	fi
 }
 
 # Everything runs from here, so a download cut short can't run half a script.

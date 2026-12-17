@@ -6,7 +6,7 @@ All notable changes are listed here. The format follows
 
 ## [Unreleased]
 
-- One-line install: `curl -fsSL https://raw.githubusercontent.com/shahriar-ridom/luma/main/install.sh | sh` installs the right release file for the distribution (`.deb` through apt, `.rpm` through dnf, the Arch package through pacman, the portable tarball on openSUSE and others, the AppImage where GTK is too old), checked against `SHA256SUMS`. Running it again updates Luma. A new workflow runs it on Ubuntu, Debian, Fedora, Arch and openSUSE.
+- One-line install: `curl -fsSL https://raw.githubusercontent.com/shahriar-ridom/luma/main/install.sh | sh` installs the right release file for the distribution (`.deb` through apt, `.rpm` through dnf, the Arch package through pacman, the portable tarball on openSUSE and others, the AppImage where GTK is too old), checked against `SHA256SUMS`. On musl systems (Alpine, Void musl) and other CPUs it builds the release from source, and `--source` does that anywhere. Running it again updates Luma. A new workflow runs it on Ubuntu, Debian, Fedora, Arch, openSUSE, Alpine and Void.
 
 ## [0.7.1] - 2026-12-16
 

@@ -1,7 +1,8 @@
 name: Install script
 
 # Runs install.sh the way a user would (`curl ... | sh`, as a normal user with sudo) on each
-# distribution it supports, against the latest published release.
+# distribution it supports, against the latest published release. The source builds use the
+# release's tagged source code.
 on:
   push:
     branches: [main]
@@ -55,15 +56,36 @@ jobs:
             image: opensuse/tumbleweed:latest
             setup: zypper --non-interactive install curl sudo
             expect: tarball
+          - name: Alpine (musl, built from source)
+            image: alpine:latest
+            setup: apk add curl sudo
+            args: --yes
+            expect: source
+          - name: Void Linux musl (built from source)
+            image: ghcr.io/void-linux/void-musl-full:latest
+            setup: xbps-install -Syu xbps && xbps-install -Syu && xbps-install -y curl sudo
+            args: --yes
+            expect: source
+          - name: Ubuntu 24.04 (--source, temporary Rust)
+            image: ubuntu:24.04
+            setup: apt-get update && apt-get install -y curl sudo
+            args: --source --yes
+            expect: source
+    env:
+      # This commit's script. It's fetched rather than checked out, because the checkout action
+      # can't run in every one of these containers (Void's musl image, for one).
+      SCRIPT: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.event.pull_request.head.sha || github.sha }}/install.sh
     steps:
-      - uses: actions/checkout@v4
       - name: Prepare a normal user with sudo
         run: |
           ${{ matrix.setup }}
-          useradd -m tester
+          useradd -m tester 2>/dev/null || adduser -D tester
+          mkdir -p /etc/sudoers.d
           echo 'tester ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/tester
+          curl -fsSL -o /install.sh "$SCRIPT"
+          chmod 644 /install.sh
       - name: Install with the one-line command
-        run: sudo -u tester -H sh -c "cd && cat '$GITHUB_WORKSPACE/install.sh' | sh"
+        run: sudo -u tester -H sh -c "cd && cat /install.sh | sh -s -- ${{ matrix.args }}"
       - name: Check the install
         run: |
           home=/home/tester
@@ -72,6 +94,10 @@ jobs:
             rpm) rpm -q luma; bin=/usr/bin/luma ;;
             pacman) pacman -Q luma; bin=/usr/bin/luma ;;
             tarball) bin=$home/.local/bin/luma ;;
+            source)
+              bin=$home/.local/bin/luma
+              test -f "$home/.local/share/applications/dev.ridom.Luma.desktop"
+              ;;
             appimage)
               bin=$home/.local/bin/luma
               test -f "$home/.local/share/applications/dev.ridom.Luma.desktop"
@@ -85,4 +111,5 @@ jobs:
           fi
           echo "luma installed at $bin"
       - name: Run it again (update path)
-        run: sudo -u tester -H sh -c "cd && cat '$GITHUB_WORKSPACE/install.sh' | sh"
+        if: matrix.expect != 'source'
+        run: sudo -u tester -H sh -c "cd && cat /install.sh | sh -s -- ${{ matrix.args }}"
