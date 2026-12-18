@@ -85,7 +85,8 @@ ARM64 (`aarch64` / `arm64`) builds are also provided for Raspberry Pi 5, Apple-s
 | `imagemagick` | Image conversion and resizing |
 | `smartmontools`, `polkit` | Drive SMART health diagnostics and administrator cleanups in Disk Manager |
 | `btrfs-progs`, `xfsprogs` | Btrfs scrubs and read-only XFS checks in Disk Manager |
-| `pacman-contrib` (Arch) | Clearing the Arch package cache in Disk Manager |
+| `udisks2` | Mounting drives from the sidebar |
+| `kdeconnect`, `blueman`, `localsend` | Sharing files to phones and nearby devices from the **Share** menu |
 | `gst-plugins-good`, `gst-libav` | Audio and video playback in Quick Look and Gallery view |
 
 ```sh
@@ -93,7 +94,7 @@ ARM64 (`aarch64` / `arm64`) builds are also provided for Raspberry Pi 5, Apple-s
 sudo apt install git gvfs gvfs-fuse rclone fuse3 poppler-utils ffmpeg imagemagick smartmontools pkexec
 
 # Arch Linux
-sudo pacman -S git gvfs rclone fuse3 poppler ffmpeg imagemagick gst-plugins-good smartmontools polkit pacman-contrib
+sudo pacman -S git gvfs rclone fuse3 poppler ffmpeg imagemagick gst-plugins-good smartmontools polkit udisks2
 
 # Fedora
 sudo dnf install git gvfs gvfs-fuse rclone fuse3 poppler-utils ImageMagick smartmontools polkit
@@ -178,12 +179,15 @@ Convert and resize one or many files directly from the file manager without open
 
 - **Google Drive:** Connect and mount Google Drive folders directly in the sidebar via `rclone` and `fuse3`.
 - **Network Locations (`Ctrl+K`):** Connect to `SFTP`, `SMB`, `FTP`, and `WebDAV` servers through GVfs. Saved connections never store or display passwords in plain text.
-- **Drives & Storage Analysis:** Mount/eject removable USB drives from the sidebar and visualize folder sizes in the **Storage** dialog.
+- **Share:** Right-click files → **Share** to send them to phones reachable through KDE Connect, over Bluetooth, with LocalSend, to Telegram, or by email. The list shows only what this computer has.
+- **Drives & Storage Analysis:** Mount/eject removable USB drives from the sidebar, and see every drive's capacity and each folder's size in **Disk Manager**.
 
-### Disk Manager (Cleanup, Health & Schedules)
+### Disk Manager (Drives, Usage, Cleanup, Health & Schedules)
 
-Open from **Main Menu → Disk Manager…**, the Storage dialog, or by right-clicking a drive in the sidebar:
-- **Cleanup:** Scans Trash, app caches, thumbnails, old logs, package caches, systemd journal, crash dumps, large files, and duplicates. Shows exactly what will be deleted before taking action and reports how much space was freed.
+Open from **Main Menu → Disk Manager…**, the info island's **Disk Usage…**, or by right-clicking a drive in the sidebar:
+- **Drives:** Every mounted drive, including the system and fstab drives, with used and free space, open and eject.
+- **Usage:** Folder sizes as bars; click a folder to go into it.
+- **Cleanup:** Scans Trash, app caches, thumbnails, old logs, developer tool caches (npm, pip, uv, Cargo, Go, Gradle, paru/yay and more), the package manager cache (on Arch, `pacman -Sc` keeps only the installed version of each package), systemd journal, crash dumps, large files, and duplicates. Shows exactly what will be deleted before taking action and reports how much space was freed.
 - **Drive Health:** Reads SATA and NVMe SMART health metrics, runs short self-tests, and triggers read-only filesystem checks (`ext4`, `vfat`, `XFS`) or `btrfs` scrubs.
 - **Scheduled Cleanup:** Optionally enable unattended user-level cleanup on a `systemd` user timer (`luma --cleanup-run`, also runnable manually with `--dry-run`). Administrator actions use `pkexec` from a fixed allowlist and always display the exact command first.
 
@@ -196,7 +200,7 @@ Open from **Main Menu → Disk Manager…**, the Storage dialog, or by right-cli
 
 Press `Ctrl+,` to open the unified **Settings** window:
 - **General:** Default file manager, Open/Save portal, default view, hidden files, Git status toggle, preferred terminal emulator, and automatic updates.
-- **Appearance:** Light, Dark, or System color scheme (follows your system accent color) and **Icon Pack** selector (use your system icon theme or Luma's built-in icons).
+- **Appearance:** Light, Dark, or System color scheme (follows your system accent color) and **Icon Pack** selector (use your system icon theme or Luma's built-in icons). Luma's own app icon follows the pack too: when the pack draws a file manager icon, windows, menus and docks use it.
 - **Shortcuts:** Rebind or disable any keyboard shortcut, organized by category (*Files*, *Edit*, *Go*, *View*, *Windows and tabs*, *Tools*).
 - **Extensions:** Add **Custom Actions** (run directly as argument lists, never through a shell) and enable opt-in declarative **Plugins** (see [docs/plugins.md](docs/plugins.md)).
 

@@ -244,6 +244,9 @@ impl Pane {
             }
             pack.append_submenu(Some("Archive"), &ex);
         }
+        if let Some(sh) = self.share_menu() {
+            pack.append_submenu(Some("Share"), &sh);
+        }
         pack.append(Some("Compress…"), Some("win.compress"));
         if let Some(c) = self.convert_menu() {
             pack.append_submenu(Some("Convert"), &c);

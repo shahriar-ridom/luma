@@ -26,6 +26,8 @@ pub struct Disk {
 pub struct Volume {
     pub path: String,
     pub fstype: String,
+    /// Filesystem label; empty when it has none.
+    pub label: String,
     pub size: u64,
     pub mounts: Vec<String>,
 }
@@ -33,6 +35,25 @@ pub struct Volume {
 impl Volume {
     pub fn mounted(&self) -> bool {
         !self.mounts.is_empty()
+    }
+
+    /// A name for people: the label, else the folder it is mounted at, else
+    /// its size ("1.0 TB Volume").
+    pub fn display_name(&self) -> String {
+        if !self.label.is_empty() {
+            return self.label.clone();
+        }
+        let folder = self.mounts.first().and_then(|m| std::path::Path::new(m).file_name());
+        match folder {
+            Some(n) => n.to_string_lossy().into_owned(),
+            None => format!("{} Volume", crate::core::filesystem::human_size(self.size.min(i64::MAX as u64) as i64)),
+        }
+    }
+
+    /// Part of the running system (`/`, `/boot`, `/var`…) rather than a drive
+    /// for the user's own files.
+    pub fn is_system(&self) -> bool {
+        self.mounts.iter().any(|m| is_system_mount(m))
     }
 
     /// Swap and container formats have nothing to check.
@@ -60,6 +81,7 @@ struct Node {
     size: Option<u64>,
     model: Option<String>,
     fstype: Option<String>,
+    label: Option<String>,
     #[serde(default)]
     mountpoints: Vec<Option<String>>,
     rm: Option<bool>,
@@ -72,7 +94,7 @@ struct Node {
 pub fn lsblk_cmd(tools: &ToolSet) -> Option<CmdSpec> {
     let mut argv = vec![tools.path("lsblk")?.to_string_lossy().into_owned()];
     argv.extend(
-        ["--json", "--bytes", "--output", "NAME,PATH,TYPE,SIZE,MODEL,FSTYPE,MOUNTPOINTS,RM,ROTA,TRAN"]
+        ["--json", "--bytes", "--output", "NAME,PATH,TYPE,SIZE,MODEL,FSTYPE,LABEL,MOUNTPOINTS,RM,ROTA,TRAN"]
             .iter()
             .map(|s| s.to_string()),
     );
@@ -83,6 +105,7 @@ fn volume(n: &Node) -> Option<Volume> {
     let v = Volume {
         path: n.path.clone()?,
         fstype: n.fstype.clone()?,
+        label: n.label.clone().unwrap_or_default(),
         size: n.size.unwrap_or(0),
         mounts: n.mountpoints.iter().flatten().filter(|m| m.starts_with('/')).cloned().collect(),
     };
@@ -115,6 +138,26 @@ pub fn parse_lsblk(json: &str) -> Result<Vec<Disk>, String> {
             })
         })
         .collect())
+}
+
+/// Folders that hold the system itself rather than the user's own drives.
+const SYSTEM_MOUNTS: &[&str] =
+    &["/boot", "/efi", "/home", "/var", "/usr", "/opt", "/srv", "/tmp", "/root", "/snap", "/nix", "/gnu"];
+
+pub fn is_system_mount(m: &str) -> bool {
+    m == "/" || m == "[SWAP]" || SYSTEM_MOUNTS.iter().any(|t| std::path::Path::new(m).starts_with(t))
+}
+
+/// Volumes the user can open as a drive, mounted or not: real filesystems
+/// that are not part of the running system. Swap, encrypted containers and
+/// RAID or LVM members are left out.
+pub fn data_volumes(disks: &[Disk]) -> Vec<Volume> {
+    disks
+        .iter()
+        .flat_map(|d| &d.volumes)
+        .filter(|v| v.checkable() && !v.is_system() && v.path.starts_with("/dev/"))
+        .cloned()
+        .collect()
 }
 
 static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
@@ -190,6 +233,29 @@ mod tests {
         let cmd = lsblk_cmd(&t).unwrap();
         assert!(!cmd.privileged);
         assert!(cmd.argv.iter().any(|a| a.split(',').next() == Some("NAME")), "{:?}", cmd.argv);
+    }
+
+    #[test]
+    fn data_volumes_are_the_users_drives_mounted_or_not() {
+        let json = r#"{"blockdevices":[
+          {"path":"/dev/sda","type":"disk","size":1,"children":[
+            {"path":"/dev/sda1","type":"part","size":1,"fstype":"ext4","mountpoints":["/mnt/storage"]},
+            {"path":"/dev/sda2","type":"part","size":1000000000000,"fstype":"ntfs","label":"Games","mountpoints":[null]},
+            {"path":"/dev/sda3","type":"part","size":2000000000,"fstype":"exfat","mountpoints":[null]},
+            {"path":"/dev/sda4","type":"part","size":1,"fstype":"swap","mountpoints":["[SWAP]"]}]},
+          {"path":"/dev/nvme0n1","type":"disk","size":1,"children":[
+            {"path":"/dev/nvme0n1p1","type":"part","size":1,"fstype":"vfat","mountpoints":["/boot"]},
+            {"path":"/dev/nvme0n1p2","type":"part","size":1,"fstype":"btrfs","mountpoints":["/home","/var/log","/"]}]}]}"#;
+        let v = data_volumes(&parse_lsblk(json).unwrap());
+        let got: Vec<_> = v.iter().map(|v| (v.path.as_str(), v.display_name(), v.mounted())).collect();
+        assert_eq!(
+            got,
+            [
+                ("/dev/sda1", "storage".to_string(), true),
+                ("/dev/sda2", "Games".to_string(), false),
+                ("/dev/sda3", "2.0\u{a0}GB Volume".to_string(), false),
+            ]
+        );
     }
 
     #[test]

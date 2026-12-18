@@ -113,7 +113,7 @@ pub fn build(state: &AppState) -> gio::Menu {
 
     let tools = submenu(&[
         &[("Compare Files…", "compare"), ("Find Duplicate Files…", "find-duplicates")],
-        &[("Storage & Disk Usage…", "storage"), ("Disk Manager…", "disk-manager")],
+        &[("Disk Manager…", "disk-manager")],
         &[("Custom Actions & Plugins…", "extensions")],
     ]);
     bar.append_submenu(Some("_Tools"), &tools);

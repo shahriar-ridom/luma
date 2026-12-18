@@ -179,7 +179,7 @@ fn main_menu() -> gio::Menu {
             ("Find Duplicate Files…", "find-duplicates"),
         ]),
     );
-    m.append_section(None, &sec(&[("Storage & Disk Usage…", "storage"), ("Disk Manager…", "disk-manager")]));
+    m.append_section(None, &sec(&[("Disk Manager…", "disk-manager")]));
     m.append_section(
         None,
         &sec(&[
@@ -610,6 +610,7 @@ impl WinCtl {
                 let v = p.and_then(|v| v.get::<String>()).unwrap_or_default();
                 a.set_state(&v.to_variant());
                 crate::application::icons::apply(&v);
+                crate::application::icons::sync_app_icon();
                 persistence::save_icon_pack(&st.db, &st.prefs, &v);
                 // File icons are chosen when rows are built, so rebuild the visible folder.
                 if let Some(p) = w.upgrade().and_then(|c| c.active_pane()) {
@@ -666,6 +667,18 @@ impl WinCtl {
                 }
             });
             win.add_action(&ea);
+
+            // Share targets carry their key ("kdeconnect:<id>", "bluetooth", ...).
+            let sa = gio::SimpleAction::new("share", Some(glib::VariantTy::STRING));
+            let w = weak.clone();
+            sa.connect_activate(move |_, p| {
+                if let (Some(c), Some(key)) = (w.upgrade(), p.and_then(|v| v.get::<String>()))
+                    && let Some(pane) = c.active_pane()
+                {
+                    pane.share(&key);
+                }
+            });
+            win.add_action(&sa);
 
             // Quick conversions carry the format's extension.
             let ca = gio::SimpleAction::new("convert-to", Some(glib::VariantTy::STRING));
@@ -1571,23 +1584,23 @@ impl WinCtl {
                     show(win.upcast_ref(), self.state.clone(), page);
                 }
             }
-            "disk-manager" => {
-                if let Some(win) = self.win.upgrade() {
-                    crate::ui::dialogs::disk_manager::show(win.upcast_ref(), self.state.clone());
-                }
-            }
-            "storage" => {
+            "disk-manager" | "storage" => {
                 if let Some(win) = self.win.upgrade() {
                     let w = Rc::downgrade(self);
-                    crate::ui::dialogs::storage::show(
+                    let start = if id == "storage" {
+                        crate::ui::dialogs::disk_manager::Start::Usage(cur.unwrap_or_else(glib::home_dir))
+                    } else {
+                        crate::ui::dialogs::disk_manager::Start::Drives
+                    };
+                    crate::ui::dialogs::disk_manager::show_at(
                         win.upcast_ref(),
                         self.state.clone(),
-                        cur.unwrap_or_else(glib::home_dir),
-                        Rc::new(move |p| {
+                        start,
+                        Some(Rc::new(move |p| {
                             if let Some(pane) = w.upgrade().and_then(|c| c.active_pane()) {
                                 pane.navigate(p);
                             }
-                        }),
+                        })),
                     );
                 }
             }
@@ -1651,7 +1664,7 @@ impl WinCtl {
                 if let Some(win) = self.win.upgrade() {
                     let about = adw::AboutDialog::new();
                     about.set_application_name("Luma");
-                    about.set_application_icon(crate::application::app::APP_ID);
+                    about.set_application_icon(crate::application::icons::app_icon_name());
                     about.set_version(env!("CARGO_PKG_VERSION"));
                     about.set_comments("Design beautifully. Navigate effortlessly. Manage everything.");
                     about.present(Some(&win));

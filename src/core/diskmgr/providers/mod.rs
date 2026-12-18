@@ -2,6 +2,7 @@
 //! into [`Suggestion`]s, a selection into a [`Plan`], and a plan into deletes.
 
 mod aged;
+mod devcache;
 mod dupes;
 mod large;
 mod root;
@@ -18,6 +19,7 @@ use gtk::gio::prelude::FileExt;
 use super::{Action, CleanupProvider, Env, Outcome, Plan, safety::PathPolicy};
 
 pub use aged::AgedFiles;
+pub use devcache::DevCaches;
 pub use dupes::DuplicateFiles;
 pub use large::LargeFiles;
 pub use root::{Coredumps, Journal, Orphans, PkgCache};
@@ -28,6 +30,12 @@ pub use trash::TrashProvider;
 /// this list.
 pub fn interactive_providers(heavy: bool) -> Vec<Box<dyn CleanupProvider>> {
     let mut v = user_providers(heavy);
+    // Tool caches are emptied whole, so the age-based cache cleanup leaves
+    // their folders to them rather than offer the same files twice.
+    if let Some(i) = v.iter().position(|p| p.id() == "user-cache") {
+        v[i] = Box::new(AgedFiles::user_cache_without(devcache::CACHE_TOPS));
+    }
+    v.push(Box::new(DevCaches));
     v.push(Box::new(PkgCache::default()));
     v.push(Box::new(Journal));
     v.push(Box::new(Coredumps));
@@ -140,8 +148,10 @@ mod tests {
         for id in ["pkg-cache", "journal", "coredumps", "orphans"] {
             assert!(!user.contains(&id), "{id}");
         }
+        assert!(!user.contains(&"dev-caches"), "tool caches are emptied whole, so only on request");
         let all: Vec<_> = interactive_providers(false).iter().map(|p| p.id()).collect();
-        assert_eq!(&all[all.len() - 4..], ["pkg-cache", "journal", "coredumps", "orphans"]);
+        assert_eq!(&all[all.len() - 5..], ["dev-caches", "pkg-cache", "journal", "coredumps", "orphans"]);
+        assert_eq!(all.iter().filter(|id| **id == "user-cache").count(), 1);
     }
 
     #[test]

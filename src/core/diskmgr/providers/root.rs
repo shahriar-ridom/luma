@@ -6,6 +6,7 @@
 //! too risky to automate (removing packages), only a command to copy is given.
 
 use std::{
+    collections::HashSet,
     fs,
     path::PathBuf,
     sync::atomic::AtomicBool,
@@ -86,6 +87,50 @@ fn sudo(prefix: &str, args: &[&str]) -> Vec<String> {
 
 // ---- package manager download cache ---------------------------------------
 
+/// `pacman -Q`: "name version" per line, turned into the `name-version` keys
+/// that package file names start with.
+pub fn parse_pacman_installed(text: &str) -> HashSet<String> {
+    text.lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace();
+            let (name, ver) = (w.next()?, w.next()?);
+            w.next().is_none().then(|| format!("{name}-{ver}"))
+        })
+        .collect()
+}
+
+/// `name-version-rel` of a package file (or its `.sig`), without the
+/// architecture and extension. `None` for anything that is not a package.
+fn pacman_pkg_key(file: &str) -> Option<&str> {
+    let base = file.strip_suffix(".sig").unwrap_or(file);
+    let stem = &base[..base.find(".pkg.tar")?];
+    stem.rsplit_once('-').map(|(key, _arch)| key)
+}
+
+/// Installed packages, or `None` if pacman could not say: an empty answer
+/// would make the whole cache look removable.
+fn pacman_installed(env: &Env, cancel: &AtomicBool) -> Option<HashSet<String>> {
+    let out = env.runner.run(&CmdSpec::user(["pacman", "-Q"]), cancel).ok()?;
+    let set = parse_pacman_installed(&out.stdout);
+    (out.success() && !set.is_empty()).then_some(set)
+}
+
+/// Bytes of package files in `dir` that are not the installed version: what
+/// `pacman -Sc` removes.
+pub fn pacman_reclaimable(dir: &std::path::Path, installed: &HashSet<String>) -> u64 {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let md = fs::symlink_metadata(e.path()).ok().filter(|m| m.is_file())?;
+            let name = e.file_name();
+            let key = pacman_pkg_key(name.to_str()?)?;
+            (!installed.contains(key)).then_some(md.len())
+        })
+        .sum()
+}
+
 pub struct PkgCache {
     pub min_bytes: u64,
 }
@@ -121,23 +166,35 @@ impl CleanupProvider for PkgCache {
     fn scan(&self, env: &Env, cancel: &AtomicBool) -> Vec<Suggestion> {
         let pm = env.distro.pm;
         let Some(dir) = cache_dir(env, pm) else { return vec![] };
-        let bytes = dir_stats(&dir, cancel).bytes;
+        // What the command really frees, so the size shown is not the whole
+        // cache when most of it is kept.
+        let bytes = if pm == PackageManager::Pacman {
+            let Some(installed) = pacman_installed(env, cancel) else { return vec![] };
+            pacman_reclaimable(&dir, &installed)
+        } else {
+            dir_stats(&dir, cancel).bytes
+        };
         if bytes < self.min_bytes {
             return vec![];
         }
         let spec = ready(env, RootAction::PkgCacheClean(pm));
         let (prog, args) = privileged::pkg_command(pm).unwrap_or(("", &[]));
-        // pacman's own tool is the fallback when paccache is not installed.
-        let fallback = if pm == PackageManager::Pacman { sudo("pacman", &["-Sc"]) } else { sudo(prog, args) };
-        let keeps = if pm == PackageManager::Pacman { " The latest 3 versions of each package are kept." } else { "" };
+        let (detail, label) = if pm == PackageManager::Pacman {
+            (
+                "Downloaded pacman packages for old versions and for packages that are no longer installed. The installed version of each package is kept.".to_string(),
+                "Old and uninstalled package files".to_string(),
+            )
+        } else {
+            (format!("Downloaded {} packages that are already installed.", pm.name()), format!("{} cache", pm.name()))
+        };
         root_or_hint(
             "pkg-cache",
             "Package download cache",
-            format!("Downloaded {} packages that are already installed.{keeps}", pm.name()),
+            detail,
             Some(bytes),
-            single(format!("{} cache ({})", pm.name(), dir.display()), bytes),
+            single(format!("{label} ({})", dir.display()), bytes),
             spec,
-            fallback,
+            sudo(prog, args),
         )
     }
 
@@ -375,14 +432,45 @@ mod tests {
         assert_eq!(parse_apt_autoremove(apt), vec!["libold1", "libold2"]);
     }
 
+    /// Answers `pacman -Q` with `installed`.
+    fn pacman_q(installed: &'static str) -> FakeRunner {
+        FakeRunner {
+            calls: Default::default(),
+            reply: Box::new(move |_| Ok(CmdOutput { code: Some(0), stdout: installed.into(), stderr: String::new() })),
+        }
+    }
+
+    /// A pacman cache with the installed foo, an old foo and a removed bar.
+    fn pacman_cache(e: &Env) {
+        let dir = e.sys.join("var/cache/pacman/pkg");
+        fs::create_dir_all(dir.join("download-x1")).unwrap();
+        fs::write(dir.join("foo-1:1.0-1-x86_64.pkg.tar.zst"), vec![0u8; 1000]).unwrap();
+        fs::write(dir.join("foo-1:1.0-1-x86_64.pkg.tar.zst.sig"), vec![0u8; 10]).unwrap();
+        fs::write(dir.join("foo-1:0.9-1-x86_64.pkg.tar.zst"), vec![0u8; 3000]).unwrap();
+        fs::write(dir.join("foo-1:0.9-1-x86_64.pkg.tar.zst.sig"), vec![0u8; 10]).unwrap();
+        fs::write(dir.join("bar-2.0-3-any.pkg.tar.xz"), vec![0u8; 2000]).unwrap();
+        fs::write(dir.join("notes.txt"), vec![0u8; 99999]).unwrap();
+    }
+
     #[test]
-    fn package_cache_is_a_root_suggestion_with_nothing_preselected() {
+    fn pacman_keys_and_installed_parsing() {
+        assert_eq!(pacman_pkg_key("foo-bar-1.2-3-x86_64.pkg.tar.zst"), Some("foo-bar-1.2-3"));
+        assert_eq!(pacman_pkg_key("foo-1:1.2-3-any.pkg.tar.zst.sig"), Some("foo-1:1.2-3"));
+        assert_eq!(pacman_pkg_key("download-abc"), None);
+        let set = parse_pacman_installed("foo 1:1.0-1\nbar-baz 2.0-1\nbroken\n");
+        assert!(set.contains("foo-1:1.0-1") && set.contains("bar-baz-2.0-1"));
+        assert_eq!(set.len(), 2);
+    }
+
+    #[test]
+    fn pacman_cache_counts_only_what_pacman_sc_removes() {
         let home = test_dir("root-pkg");
-        let r = FakeRunner::ok();
-        let e = env(&home, "ID=arch", &["paccache", "pkexec"], &r);
-        fill(e.sys.join("var/cache/pacman/pkg"), 4096);
+        let r = pacman_q("foo 1:1.0-1\n");
+        let e = env(&home, "ID=arch", &["pacman", "pkexec"], &r);
+        pacman_cache(&e);
         let p = PkgCache { min_bytes: 1000 };
         let s = &p.scan(&e, &AtomicBool::new(false))[0];
+        assert_eq!(s.est_bytes, Some(3010 + 2000), "old foo with its signature, and bar");
         assert_eq!((s.scope, s.risk), (Scope::Root, Risk::Review));
         assert!(s.items.iter().all(|i| !i.selected), "root work is never pre-selected");
 
@@ -392,8 +480,21 @@ mod tests {
         let plan = p.plan(&items, &e);
         let Action::Exec(spec) = &plan.actions[0] else { panic!("expected a command") };
         assert!(spec.privileged);
-        assert!(spec.argv[0].ends_with("/paccache") && spec.argv[1] == "-r");
-        assert!(r.calls().is_empty(), "planning runs nothing");
+        assert!(spec.argv[0].ends_with("/pacman"));
+        assert_eq!(&spec.argv[1..], ["-Sc", "--noconfirm"]);
+        assert!(r.calls().iter().all(|c| !c.privileged), "planning runs nothing as root");
+    }
+
+    #[test]
+    fn pacman_cache_is_not_offered_when_pacman_cannot_list_packages() {
+        let home = test_dir("root-pkg-noq");
+        let r = FakeRunner {
+            calls: Default::default(),
+            reply: Box::new(|_| Ok(CmdOutput { code: Some(1), ..Default::default() })),
+        };
+        let e = env(&home, "ID=arch", &["pacman", "pkexec"], &r);
+        pacman_cache(&e);
+        assert!(PkgCache { min_bytes: 1 }.scan(&e, &AtomicBool::new(false)).is_empty());
     }
 
     #[test]
@@ -411,16 +512,16 @@ mod tests {
     #[test]
     fn without_pkexec_or_the_tool_only_a_command_is_offered() {
         let home = test_dir("root-hint");
-        let r = FakeRunner::ok();
-        let e = env(&home, "ID=arch", &["pkexec"], &r); // no paccache
-        fill(e.sys.join("var/cache/pacman/pkg"), 4096);
+        let r = pacman_q("foo 1:1.0-1\n");
+        let e = env(&home, "ID=arch", &["pkexec"], &r); // pacman not in a trusted folder
+        pacman_cache(&e);
         let s = &PkgCache { min_bytes: 1000 }.scan(&e, &AtomicBool::new(false))[0];
         assert_eq!((s.scope, s.risk), (Scope::User, Risk::SuggestOnly));
-        assert_eq!(s.hint.as_deref(), Some(&["sudo", "pacman", "-Sc"].map(String::from)[..]));
+        assert_eq!(s.hint.as_deref(), Some(&["sudo", "pacman", "-Sc", "--noconfirm"].map(String::from)[..]));
         assert!(s.items.is_empty());
         assert!(PkgCache::default().plan(&[], &e).actions.is_empty());
 
-        let e = env(&home, "ID=arch", &["paccache"], &r); // no pkexec
+        let e = env(&home, "ID=arch", &["pacman"], &r); // no pkexec
         let s = &PkgCache { min_bytes: 1000 }.scan(&e, &AtomicBool::new(false))[0];
         assert_eq!(s.risk, Risk::SuggestOnly);
     }
@@ -429,8 +530,8 @@ mod tests {
     fn small_caches_and_unknown_distros_are_ignored() {
         let home = test_dir("root-small");
         let r = FakeRunner::ok();
-        let e = env(&home, "ID=arch", &["paccache", "pkexec"], &r);
-        fill(e.sys.join("var/cache/pacman/pkg"), 10);
+        let e = env(&home, "ID=debian", &["apt-get", "pkexec"], &r);
+        fill(e.sys.join("var/cache/apt/archives"), 10);
         assert!(PkgCache::default().scan(&e, &AtomicBool::new(false)).is_empty());
         let e = env(&home, "ID=templeos", &["pkexec"], &r);
         assert!(!PkgCache::default().available(&e));
@@ -508,7 +609,7 @@ mod tests {
         let home = test_dir("root-nodelete");
         fs::write(home.join("keep"), "x").unwrap();
         let r = FakeRunner::ok();
-        let e = env(&home, "ID=arch", &["paccache", "pkexec"], &r);
+        let e = env(&home, "ID=arch", &["pacman", "pkexec"], &r);
         let plan = Plan { actions: vec![Action::RemovePath(home.join("keep"))] };
         let out = PkgCache::default().run(&plan, &e, &AtomicBool::new(false), &|_| {});
         assert_eq!(out.errors.len(), 1);

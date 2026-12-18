@@ -19,6 +19,8 @@ enum Target {
     Path(PathBuf),
     /// An unmounted volume: mounted on click.
     Volume(gio::Volume),
+    /// An unmounted drive GIO does not know: mounted through UDisks on click.
+    Block(String),
     /// A saved network address: connected on click.
     Connection(String),
     ConnectNew,
@@ -171,6 +173,7 @@ impl Sidebar {
                     &win,
                     s.state.clone(),
                     dialogs::disk_manager::Start::Health(dev.clone()),
+                    None,
                 );
             }),
         )
@@ -208,6 +211,20 @@ impl Sidebar {
                     let Some(s) = w.upgrade() else { return };
                     let Some(win) = s.window() else { return };
                     match mounts::mount_volume(&win, &v).await {
+                        Ok(p) => (s.on_nav)(p),
+                        Err(e) => s.show_error("Could not mount", &e),
+                    }
+                });
+            }
+            Target::Block(dev) => {
+                let (dev, w) = (dev.clone(), self.me.clone());
+                drop(entries);
+                glib::spawn_future_local(async move {
+                    let r = mounts::mount_block(&dev).await;
+                    let Some(s) = w.upgrade() else { return };
+                    // The volume monitor does not report drives outside its view.
+                    s.rebuild();
+                    match r {
                         Ok(p) => (s.on_nav)(p),
                         Err(e) => s.show_error("Could not mount", &e),
                     }
@@ -457,6 +474,36 @@ impl Sidebar {
                 None => net_mounts.push(m),
             }
         }
+        // Drives GIO does not list (fstab mounts, and every partition when no
+        // UDisks volume monitor runs), mounted or not.
+        let mut taken: Vec<String> = vec![];
+        for m in vm.mounts() {
+            taken.extend(m.root().path().map(|p| p.display().to_string()));
+            taken.extend(m.volume().and_then(|v| v.identifier("unix-device")).map(|d| d.to_string()));
+        }
+        taken.extend(vm.volumes().iter().filter_map(|v| v.identifier("unix-device")).map(|d| d.to_string()));
+        for v in self.block_volumes() {
+            if taken.contains(&v.path) || v.mounts.iter().any(|m| taken.contains(m)) {
+                continue;
+            }
+            let mut menu = vec![self.disk_manager_item(Some(v.path.clone()))];
+            let (target, path) = match v.mounts.first() {
+                Some(m) => {
+                    menu.push(self.unmount_block_item(v.path.clone()));
+                    (Target::Path(PathBuf::from(m)), Some(PathBuf::from(m)))
+                }
+                None => (Target::Block(v.path.clone()), None),
+            };
+            self.add(
+                "Devices",
+                crate::application::icons::themed("luma-drive-symbolic"),
+                &v.display_name(),
+                target,
+                path,
+                None,
+                menu,
+            );
+        }
         for v in vm.volumes() {
             if v.get_mount().is_none() && v.can_mount() {
                 let menu = vec![self.disk_manager_item(v.identifier("unix-device").map(|d| d.to_string()))];
@@ -601,6 +648,37 @@ impl Sidebar {
     }
 
     /// An eject / disconnect button for mounts that support it.
+    /// The user's own partitions from `lsblk`. Empty if lsblk is missing.
+    fn block_volumes(&self) -> Vec<crate::core::diskmgr::devices::Volume> {
+        use crate::core::diskmgr::{Runner, ToolSet, devices, exec::StdRunner};
+        let Some(cmd) = devices::lsblk_cmd(&ToolSet::detect()) else { return vec![] };
+        let runner = StdRunner { timeout: std::time::Duration::from_secs(3) };
+        match runner.run(&cmd, &std::sync::atomic::AtomicBool::new(false)) {
+            Ok(o) if o.success() => {
+                devices::parse_lsblk(&o.stdout).map(|d| devices::data_volumes(&d)).unwrap_or_default()
+            }
+            _ => vec![],
+        }
+    }
+
+    fn unmount_block_item(&self, dev: String) -> (String, Rc<dyn Fn()>) {
+        let w = self.me.clone();
+        (
+            "Unmount".into(),
+            Rc::new(move || {
+                let (dev, w) = (dev.clone(), w.clone());
+                glib::spawn_future_local(async move {
+                    let r = mounts::unmount_block(&dev).await;
+                    let Some(s) = w.upgrade() else { return };
+                    s.rebuild();
+                    if let Err(e) = r {
+                        s.show_error("Could not unmount", &e);
+                    }
+                });
+            }),
+        )
+    }
+
     fn eject_widget(&self, m: &gio::Mount) -> Option<gtk::Widget> {
         if !(m.can_unmount() || m.can_eject()) {
             return None;

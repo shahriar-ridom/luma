@@ -151,6 +151,7 @@ mod tests {
         Volume {
             path: "/dev/sdb1".into(),
             fstype: fstype.into(),
+            label: String::new(),
             size: 1,
             mounts: mounts.iter().map(|m| m.to_string()).collect(),
         }

@@ -57,6 +57,7 @@ mod actions;
 mod convert_actions;
 mod ext_actions;
 mod git_actions;
+mod share_actions;
 
 /// How new folder contents arrive: pushed in from the right when going deeper,
 /// from the left when going back, a quick fade for reloads.
