@@ -92,7 +92,9 @@ pub fn proc_mounts() -> Vec<ProcMount> {
 
 #[derive(Clone)]
 pub struct MountDetail {
-    pub mount: gio::Mount,
+    /// `None` for a system filesystem GIO does not show (`/`, fstab mounts).
+    pub mount: Option<gio::Mount>,
+    pub icon: gio::Icon,
     pub name: String,
     pub root: Option<std::path::PathBuf>,
     pub device: Option<String>,
@@ -102,7 +104,38 @@ pub struct MountDetail {
     pub uuid: Option<String>,
 }
 
-/// Every user-visible mount with capacity and device details.
+/// Block-device filesystems GIO leaves out, one per device (btrfs subvolumes
+/// mount the same device several times; the shortest path wins), skipping
+/// devices and targets already listed.
+pub fn system_mounts<'a>(procs: &'a [ProcMount], taken: &[String]) -> Vec<&'a ProcMount> {
+    let mut real: Vec<&ProcMount> = procs.iter().filter(|p| p.source.starts_with("/dev/")).collect();
+    real.sort_by_key(|p| (p.target.len(), p.target.clone()));
+    let mut seen: Vec<&str> = vec![];
+    real.into_iter()
+        .filter(|p| {
+            let fresh = !seen.contains(&p.source.as_str()) && !taken.contains(&p.target) && !taken.contains(&p.source);
+            seen.push(&p.source);
+            fresh
+        })
+        .collect()
+}
+
+/// The filesystem label of `dev` (from `/dev/disk/by-label`), else the name of
+/// the folder it is mounted at.
+pub fn drive_name(dev: &str, target: &str) -> String {
+    let real = std::fs::canonicalize(dev).ok();
+    let label = std::fs::read_dir("/dev/disk/by-label").into_iter().flatten().flatten().find_map(|e| {
+        (real.is_some() && std::fs::canonicalize(e.path()).ok() == real)
+            .then(|| e.file_name().to_string_lossy().replace("\\x20", " "))
+    });
+    label.unwrap_or_else(|| match Path::new(target).file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => "System".to_string(),
+    })
+}
+
+/// Every user-visible mount, then the system filesystems, with capacity and
+/// device details.
 pub async fn mount_details() -> Vec<MountDetail> {
     let procs = proc_mounts();
     let mut out = Vec::new();
@@ -125,9 +158,28 @@ pub async fn mount_details() -> Vec<MountDetail> {
             device: p.map(|p| p.source.clone()).filter(|s| s.starts_with('/')),
             removable: m.drive().is_some_and(|d| d.is_removable()) || m.can_eject(),
             uuid: m.uuid().map(|u| u.to_string()).or_else(|| m.volume().and_then(|v| v.uuid()).map(|u| u.to_string())),
-            mount: m,
+            icon: m.symbolic_icon(),
+            mount: Some(m),
             root,
             fs_type,
+            info,
+        });
+    }
+    let mut taken: Vec<String> = out.iter().filter_map(|d| d.root.as_ref()).map(|r| r.display().to_string()).collect();
+    taken.extend(out.iter().filter_map(|d| d.device.clone()));
+    for p in system_mounts(&procs, &taken) {
+        let root = std::path::PathBuf::from(&p.target);
+        let name = drive_name(&p.source, &p.target);
+        let info = fs_info(&gio::File::for_path(&root)).await;
+        out.push(MountDetail {
+            mount: None,
+            icon: gio::ThemedIcon::new(crate::application::icons::themed("luma-drive-symbolic")).upcast(),
+            name,
+            device: Some(p.source.clone()),
+            removable: false,
+            uuid: None,
+            root: Some(root),
+            fs_type: p.fstype.clone(),
             info,
         });
     }
@@ -150,6 +202,21 @@ mod tests {
             ProcMount { source: "/dev/sda1".into(), target: "/mnt/my disk".into(), fstype: "ext4".into() }
         );
         assert_eq!(m[1].fstype, "tmpfs");
+    }
+
+    #[test]
+    fn system_mounts_one_per_device_shortest_path_first() {
+        let m = |s: &str, t: &str| ProcMount { source: s.into(), target: t.into(), fstype: "btrfs".into() };
+        let procs = vec![
+            m("/dev/nvme0n1p2", "/home"),
+            m("/dev/nvme0n1p2", "/"),
+            m("/dev/sda1", "/mnt/storage"),
+            m("tmpfs", "/tmp"),
+            m("/dev/sdb1", "/run/media/u/usb"),
+        ];
+        let got: Vec<_> =
+            system_mounts(&procs, &["/run/media/u/usb".into()]).iter().map(|p| p.target.as_str()).collect();
+        assert_eq!(got, ["/", "/mnt/storage"]);
     }
 
     #[test]

@@ -21,6 +21,8 @@ pub struct AgedFiles {
     root: fn(&Env) -> PathBuf,
     /// Top-level names never offered (live databases, other providers' trees).
     deny: &'static [&'static str],
+    /// More names to skip, given by whoever builds the provider.
+    also_deny: &'static [&'static str],
     days: fn(&Thresholds) -> u32,
     name_ok: fn(&str) -> bool,
 }
@@ -35,9 +37,15 @@ impl AgedFiles {
             // Luma's own data, thumbnails (own provider) and shader caches
             // that running games and browsers keep open.
             deny: &["luma", "thumbnails", "mesa_shader_cache", "mesa_shader_cache_db"],
+            also_deny: &[],
             days: |t| t.cache_days,
             name_ok: |_| true,
         }
+    }
+
+    /// The user cache, leaving out folders another provider handles.
+    pub fn user_cache_without(skip: &'static [&'static str]) -> Self {
+        Self { also_deny: skip, ..Self::user_cache() }
     }
 
     pub fn thumbnails() -> Self {
@@ -47,6 +55,7 @@ impl AgedFiles {
             detail: "Thumbnails not used for a long while; they are recreated when needed.",
             root: |e| e.cache_dir.join("thumbnails"),
             deny: &[],
+            also_deny: &[],
             days: |t| t.thumbnail_days,
             name_ok: |_| true,
         }
@@ -59,6 +68,7 @@ impl AgedFiles {
             detail: "Rotated Xorg logs (*.old) in ~/.local/share/xorg.",
             root: |e| e.data_dir.join("xorg"),
             deny: &[],
+            also_deny: &[],
             days: |t| t.cache_days,
             name_ok: |n| n.ends_with(".old"),
         }
@@ -116,7 +126,11 @@ impl CleanupProvider for AgedFiles {
         let Ok(rd) = fs::read_dir((self.root)(env)) else { return vec![] };
         let mut entries: Vec<PathBuf> = rd
             .flatten()
-            .filter(|e| !self.deny.contains(&e.file_name().to_string_lossy().as_ref()))
+            .filter(|e| {
+                let n = e.file_name();
+                let n = n.to_string_lossy();
+                !self.deny.contains(&n.as_ref()) && !self.also_deny.contains(&n.as_ref())
+            })
             .map(|e| e.path())
             .collect();
         entries.sort();

@@ -1,4 +1,5 @@
-//! Storage overview: drives with capacity, and a folder usage breakdown.
+//! The Disk Manager's Drives and Usage pages: mounted drives with capacity,
+//! and a folder usage breakdown.
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -12,7 +13,6 @@ use std::{
     },
 };
 
-use crate::application::state::AppState;
 use crate::core::filesystem::human_size;
 use crate::core::metadata;
 use crate::services::{mounts, storage};
@@ -24,8 +24,9 @@ struct Usage {
     bytes: u64,
 }
 
-struct UsageView {
-    widget: gtk::Box,
+pub(crate) struct UsageView {
+    pub(crate) widget: gtk::Box,
+    loaded: Cell<bool>,
     store: gio::ListStore,
     current: RefCell<PathBuf>,
     cancel: RefCell<Option<Arc<AtomicBool>>>,
@@ -38,7 +39,7 @@ struct UsageView {
 }
 
 impl UsageView {
-    fn new(start: PathBuf) -> Rc<Self> {
+    pub(crate) fn new(start: PathBuf) -> Rc<Self> {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let max = Rc::new(Cell::new(1u64));
         let sorter = gtk::CustomSorter::new(|a, b| {
@@ -127,6 +128,7 @@ impl UsageView {
 
         let this = Rc::new_cyclic(|me| Self {
             widget,
+            loaded: Cell::new(false),
             store,
             current: RefCell::new(start),
             cancel: RefCell::default(),
@@ -165,13 +167,22 @@ impl UsageView {
         this
     }
 
-    fn stop(&self) {
+    /// Measure the start folder the first time the page is shown.
+    pub(crate) fn ensure_loaded(&self) {
+        if !self.loaded.replace(true) {
+            let p = self.current.borrow().clone();
+            self.analyze(p);
+        }
+    }
+
+    pub(crate) fn stop(&self) {
         if let Some(c) = self.cancel.borrow_mut().take() {
             c.store(true, Ordering::Relaxed);
         }
     }
 
     fn analyze(&self, path: PathBuf) {
+        self.loaded.set(true);
         self.stop();
         self.store.remove_all();
         self.max.set(1);
@@ -208,15 +219,28 @@ impl UsageView {
             {
                 v.spinner.stop();
                 v.status.set_text(&format!("{} items · {} total", v.store.n_items(), human_size(total as i64)));
-                // Rebind so bars use the final maximum.
-                let n = v.store.n_items();
-                v.store.items_changed(0, n, n);
+                // New objects, so rows bound early are bound again with the
+                // final maximum (the list keeps widgets of unchanged items).
+                let rows: Vec<glib::BoxedAnyObject> = (0..v.store.n_items())
+                    .filter_map(|i| v.store.item(i).and_downcast::<glib::BoxedAnyObject>())
+                    .map(|o| {
+                        let u = o.borrow::<Usage>();
+                        glib::BoxedAnyObject::new(Usage { name: u.name.clone(), is_dir: u.is_dir, bytes: u.bytes })
+                    })
+                    .collect();
+                v.store.splice(0, v.store.n_items(), &rows);
             }
         });
     }
 }
 
-fn drives_page(parent: &gtk::Window, on_open: Rc<dyn Fn(PathBuf)>, dialog: &adw::Dialog) -> gtk::Widget {
+/// `on_open`, when given, adds an Open button that shows the drive in the
+/// active pane.
+pub(crate) fn drives_page(
+    parent: &gtk::Window,
+    on_open: Option<Rc<dyn Fn(PathBuf)>>,
+    dialog: &adw::Dialog,
+) -> gtk::Widget {
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
@@ -279,7 +303,7 @@ fn drives_page(parent: &gtk::Window, on_open: Rc<dyn Fn(PathBuf)>, dialog: &adw:
                 lines.push(format!("UUID {u}"));
             }
             row.set_subtitle(&lines.join("\n"));
-            row.add_prefix(&gtk::Image::from_gicon(&d.mount.symbolic_icon()));
+            row.add_prefix(&gtk::Image::from_gicon(&d.icon));
 
             if let Some(i) = &d.info {
                 let bar = gtk::LevelBar::for_interval(0.0, 1.0);
@@ -296,7 +320,7 @@ fn drives_page(parent: &gtk::Window, on_open: Rc<dyn Fn(PathBuf)>, dialog: &adw:
                 });
                 row.add_suffix(&bar);
             }
-            if let Some(root) = d.root.clone() {
+            if let (Some(root), Some(on_open)) = (d.root.clone(), on_open.as_ref()) {
                 let open = gtk::Button::with_label("Open");
                 open.set_valign(gtk::Align::Center);
                 let (cb, dd) = (on_open.clone(), dialog.clone());
@@ -306,12 +330,12 @@ fn drives_page(parent: &gtk::Window, on_open: Rc<dyn Fn(PathBuf)>, dialog: &adw:
                 });
                 row.add_suffix(&open);
             }
-            if d.mount.can_unmount() || d.mount.can_eject() {
+            if let Some(m) = d.mount.as_ref().filter(|m| m.can_unmount() || m.can_eject()) {
                 let eject = gtk::Button::from_icon_name(crate::application::icons::themed("luma-eject-symbolic"));
                 eject.add_css_class("flat");
                 eject.set_valign(gtk::Align::Center);
-                eject.set_tooltip_text(Some(if d.mount.can_eject() { "Eject" } else { "Unmount" }));
-                let (m, p, row2) = (d.mount.clone(), parent.clone(), row.clone());
+                eject.set_tooltip_text(Some(if m.can_eject() { "Eject" } else { "Unmount" }));
+                let (m, p, row2) = (m.clone(), parent.clone(), row.clone());
                 eject.connect_clicked(move |_| {
                     let (m, p, row2) = (m.clone(), p.clone(), row2.clone());
                     glib::spawn_future_local(async move {
@@ -327,47 +351,4 @@ fn drives_page(parent: &gtk::Window, on_open: Rc<dyn Fn(PathBuf)>, dialog: &adw:
         }
     });
     sw.upcast()
-}
-
-/// `folder` seeds the usage analysis; `on_open` navigates the active pane.
-pub fn show(parent: &gtk::Window, state: Rc<AppState>, folder: PathBuf, on_open: Rc<dyn Fn(PathBuf)>) {
-    let stack = adw::ViewStack::new();
-    let tv = adw::ToolbarView::new();
-    let header = adw::HeaderBar::new();
-    let switcher = adw::ViewSwitcher::new();
-    switcher.set_policy(adw::ViewSwitcherPolicy::Wide);
-    switcher.set_stack(Some(&stack));
-    header.set_title_widget(Some(&switcher));
-    tv.add_top_bar(&header);
-    tv.set_content(Some(&stack));
-    let dialog = adw::Dialog::builder().title("Storage").content_width(720).content_height(580).child(&tv).build();
-
-    let manager = gtk::Button::with_label("Disk Manager…");
-    manager.set_tooltip_text(Some("Clean up space and check your disks"));
-    header.pack_start(&manager);
-    let (d, p) = (dialog.clone(), parent.clone());
-    manager.connect_clicked(move |_| {
-        d.close();
-        dialogs::disk_manager::show(&p, state.clone());
-    });
-
-    let drives = drives_page(parent, on_open, &dialog);
-    stack.add_titled_with_icon(
-        &drives,
-        Some("drives"),
-        "Drives",
-        crate::application::icons::themed("luma-drive-symbolic"),
-    );
-    let usage = UsageView::new(folder.clone());
-    stack.add_titled_with_icon(
-        &usage.widget,
-        Some("usage"),
-        "Folder Usage",
-        crate::application::icons::themed("luma-folder-symbolic"),
-    );
-    usage.analyze(folder);
-
-    let u = usage.clone();
-    dialog.connect_closed(move |_| u.stop());
-    dialog.present(Some(parent));
 }

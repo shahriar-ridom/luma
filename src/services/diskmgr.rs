@@ -80,17 +80,31 @@ pub struct CleanReport {
 }
 
 impl CleanReport {
-    /// How much the free space of the home drive really changed. Differs from
-    /// `outcome.freed` on filesystems with snapshots or shared blocks.
+    /// How much the free space of the home and system drives really changed.
+    /// Differs from `outcome.freed` on filesystems with snapshots or shared
+    /// blocks, and is the only measure of what administrator commands freed.
     pub fn free_delta(&self) -> Option<i64> {
         Some(self.free_after? as i64 - self.free_before? as i64)
     }
+
+    /// Bytes to record as freed: what Luma deleted itself, or the measured
+    /// change when administrator commands did the deleting.
+    pub fn freed(&self) -> u64 {
+        let o = &self.outcome;
+        if o.commands_ok > 0 { o.freed.max(self.free_delta().unwrap_or(0).max(0) as u64) } else { o.freed }
+    }
 }
 
-/// Free bytes for unprivileged users on the filesystem holding `path`.
-pub fn free_bytes(path: &Path) -> Option<u64> {
-    let st = nix::sys::statvfs::statvfs(path).ok()?;
-    Some(st.blocks_available() * st.fragment_size())
+/// Free bytes for unprivileged users, summed over the filesystems holding
+/// `paths`, each counted once. Paths that cannot be read are left out.
+pub fn free_bytes(paths: &[&Path]) -> Option<u64> {
+    let mut seen = vec![];
+    for st in paths.iter().filter_map(|p| nix::sys::statvfs::statvfs(*p).ok()) {
+        if !seen.iter().any(|(id, _)| *id == st.filesystem_id()) {
+            seen.push((st.filesystem_id(), st.blocks_available() * st.fragment_size()));
+        }
+    }
+    (!seen.is_empty()).then(|| seen.iter().map(|(_, b)| b).sum())
 }
 
 pub fn scan(env: &Env, heavy: bool, cancel: &AtomicBool, mut emit: impl FnMut(ScanEvent)) {
@@ -124,7 +138,10 @@ pub fn plan(env: &Env, selection: &[(String, Vec<Item>)]) -> Vec<(String, Plan)>
 
 pub fn clean(env: &Env, plans: &[(String, Plan)], cancel: &AtomicBool, progress: &dyn Fn(u64)) -> CleanReport {
     let providers = interactive_providers(true);
-    let free_before = free_bytes(&env.home);
+    // Package caches and logs live on the system drive, which may not be the
+    // one holding the home folder.
+    let drives = [env.home.as_path(), env.sys.as_path()];
+    let free_before = free_bytes(&drives);
     let mut outcome = Outcome::default();
     for (id, plan) in plans {
         let Some(p) = providers.iter().find(|p| p.id() == id) else { continue };
@@ -134,7 +151,7 @@ pub fn clean(env: &Env, plans: &[(String, Plan)], cancel: &AtomicBool, progress:
             break;
         }
     }
-    CleanReport { outcome, free_before, free_after: free_bytes(&env.home) }
+    CleanReport { outcome, free_before, free_after: free_bytes(&drives) }
 }
 
 pub fn spawn_scan(heavy: bool) -> (Arc<AtomicBool>, Receiver<ScanEvent>) {
@@ -396,8 +413,21 @@ mod tests {
 
     #[test]
     fn free_bytes_reads_a_real_filesystem() {
-        assert!(free_bytes(Path::new("/")).is_some());
-        assert!(free_bytes(Path::new("/definitely/not/here")).is_none());
+        let (root, gone) = (Path::new("/"), Path::new("/definitely/not/here"));
+        assert!(free_bytes(&[root]).is_some());
+        assert!(free_bytes(&[gone]).is_none());
+        assert_eq!(free_bytes(&[root, root, gone]), free_bytes(&[root]), "one filesystem counts once");
+    }
+
+    #[test]
+    fn administrator_runs_record_the_measured_change() {
+        let mut r = CleanReport { free_before: Some(1000), free_after: Some(9000), ..Default::default() };
+        r.outcome.freed = 100;
+        assert_eq!(r.freed(), 100, "no commands ran: only what Luma deleted");
+        r.outcome.commands_ok = 1;
+        assert_eq!(r.freed(), 8000);
+        r.free_after = Some(500);
+        assert_eq!(r.freed(), 100, "space used meanwhile never counts as negative");
     }
 
     const LSBLK: &str = r#"{"blockdevices":[

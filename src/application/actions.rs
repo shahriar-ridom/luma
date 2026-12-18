@@ -51,7 +51,7 @@ pub const ACTIONS: &[ActionDef] = &[
     a("quick-preview", "Quick preview panel", "space"),
     a("toggle-sidebar", "Toggle sidebar", "F9"),
     a("connect-server", "Connect to server", "<Control>k"),
-    a("storage", "Storage and disk usage", ""),
+    a("storage", "Disk usage of this folder", ""),
     a("disk-manager", "Disk manager", ""),
     a("bookmark-add", "Add folder to Favorites", "<Control>d"),
     a("favorite-remove", "Remove folder from Favorites", ""),

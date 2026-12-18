@@ -56,8 +56,10 @@ const ALL_PMS: [PackageManager; 6] = [
 /// Program and fixed arguments that clear a package manager's download cache.
 pub fn pkg_command(pm: PackageManager) -> Option<(&'static str, &'static [&'static str])> {
     Some(match pm {
-        // Keeps the three most recent versions of every package.
-        PackageManager::Pacman => ("paccache", &["-r"]),
+        // Removes every cached package that is not the installed version:
+        // old versions and packages that are no longer installed. `paccache -r`
+        // keeps three versions of everything, which often frees nothing.
+        PackageManager::Pacman => ("pacman", &["-Sc", "--noconfirm"]),
         PackageManager::Apt => ("apt-get", &["clean"]),
         PackageManager::Dnf => ("dnf", &["clean", "packages"]),
         PackageManager::Zypper => ("zypper", &["clean", "--all"]),
@@ -161,7 +163,7 @@ mod tests {
         ToolSet::detect_in(
             &[d],
             &[
-                "paccache",
+                "pacman",
                 "apt-get",
                 "dnf",
                 "zypper",
@@ -180,7 +182,7 @@ mod tests {
 
     #[test]
     fn every_package_manager_has_a_fixed_command() {
-        let t = tools_with("pm", &["paccache", "apt-get", "dnf", "zypper", "apk", "xbps-remove"]);
+        let t = tools_with("pm", &["pacman", "apt-get", "dnf", "zypper", "apk", "xbps-remove"]);
         for pm in ALL_PMS {
             let spec = RootAction::PkgCacheClean(pm).spec(&t).unwrap();
             assert!(spec.privileged && spec.argv[0].starts_with('/'), "{}", pm.name());
@@ -216,7 +218,7 @@ mod tests {
 
     #[test]
     fn only_exact_commands_are_recognised() {
-        let t = tools_with("allow", &["paccache", "journalctl", "find", "apt-get"]);
+        let t = tools_with("allow", &["pacman", "journalctl", "find", "apt-get"]);
         for a in [
             RootAction::PkgCacheClean(PackageManager::Pacman),
             RootAction::JournalVacuum { max_mb: 750 },

@@ -4,6 +4,25 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-18
+
+- Share: right-click files → **Share** to send them to another device or app. The menu is built each time it opens from what this computer has, and lists nothing that isn't installed.
+  - Phones that KDE Connect can reach right now, by name. Sending waits for the transfer and says "Sent to …" or why it failed. With KDE Connect installed but no phone in reach, the menu says so.
+  - Bluetooth (blueman or GNOME's sender), LocalSend and Telegram.
+  - Email, when the default mail app is a mail client. A browser that handles `mailto:` links can't take attachments, so it isn't offered.
+  - Shown when the selection is only files, as none of these take folders.
+- The app icon follows the icon pack. When the pack draws a file manager (`system-file-manager`, Nautilus, Dolphin, Nemo, Thunar and others), Luma's windows and About dialog use it, and a copy goes to `~/.local/share/icons/hicolor/scalable/apps/dev.ridom.Luma.svg` so docks, menus and task bars show it too, whatever pack they use. With the built-in icons, or a pack without a file manager icon, the copy is removed and Luma's own icon comes back. An icon you put there yourself is never replaced.
+- Disk Manager now holds Storage too: **Drives**, **Usage**, **Cleanup**, **Health** and **Schedule** in one window. The main menu and the global menu bar have one **Disk Manager…** entry; **Disk Usage…** in the activity island opens it on the Usage page for the current folder.
+- Disk Manager cleans developer and package tool caches: npm, pip, uv, Yarn, pnpm, Bun, node-gyp, the Go build cache, Cargo's downloaded crates, sources and Git checkouts, and paru and yay build files. Gradle and Playwright browsers are listed but not ticked, as they take long to fetch again. Only these fixed folders are emptied; one that is a link to somewhere else is left alone.
+- The sidebar's **Devices** lists every drive with files of its own, mounted or not: second SSDs and HDDs mounted from fstab, and partitions that aren't mounted. Clicking one that isn't mounted mounts it through UDisks (asking for your password when the drive needs it) and opens it; right-click offers **Unmount**. Drives are named by their label, else the folder they're mounted at, else their size. Partitions of the running system (`/`, `/boot`, `/home`, `/var`…), swap and encrypted containers stay out.
+- **Fixed:** Disk Manager's package cache cleanup on Arch freed nothing. It ran `paccache -r`, which keeps three versions of every package, while the scan offered the whole cache. It now runs `pacman -Sc`, which keeps only the installed version of each package, and the scan shows what that will remove. `pacman-contrib` is no longer needed.
+- New optional packages: `udisks2` (mounting drives from the sidebar) and `kdeconnect` (sharing to phones).
+- **Fixed:** cleanups that ran administrator commands were recorded as "0 bytes freed". The space they free is now measured on the home and system drives and shown in the summary and history.
+- **Fixed:** the Drives page said "No drives found" when the system drive and fstab drives were all there was. It now lists them with their usage.
+- **Fixed:** in Usage, small files sometimes showed a full bar.
+- **Fixed:** a cleanup group with only some items ticked showed an empty box; it now shows a dash.
+- **Fixed:** new source files under `src/core/` were left out of Git by the ignore rule for crash dumps.
+
 ## [0.7.1] - 2026-12-16
 
 - **Fixed:** Open and Save dialogs never appeared once they were switched on. Browsers' upload buttons and other apps' file pickers did nothing. At sign-in `xdg-desktop-portal` starts Luma's backend and waits for it, while the backend's GTK and libadwaita startup asked that same portal for desktop settings. Each waited on the other until D-Bus gave up after 25 seconds, and the portal then ran the whole session without a file chooser. The backend no longer asks any portal for anything, so the portal comes up at once with Luma's dialogs.

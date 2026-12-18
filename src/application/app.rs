@@ -53,6 +53,9 @@ pub fn run() -> glib::ExitCode {
         own_file_manager_bus_name(app, opening.clone());
         setup_display();
         crate::application::icons::apply(&ready(&opening).prefs.icon_pack.borrow());
+        crate::application::icons::sync_app_icon();
+        // So the first Share menu already knows the phones in reach.
+        crate::integrations::share::refresh_devices();
     });
     // Quit closes every window through its own close request, so a window with
     // operations still running asks before it goes.

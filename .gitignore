@@ -28,5 +28,8 @@ AppDir/
 .DS_Store
 *.orig
 *.rej
+# Core dumps: files only, so the src/core/ folder is not hidden.
 core
 core.*
+!src/core/
+!src/core/**

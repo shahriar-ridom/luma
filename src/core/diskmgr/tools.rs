@@ -17,7 +17,6 @@ pub const KNOWN: &[&str] = &[
     "xfs_repair",
     "lsblk",
     "flatpak",
-    "paccache",
     "pacman",
     "apt-get",
     "dnf",

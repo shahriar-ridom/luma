@@ -7,6 +7,7 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use std::{
     cell::{Cell, RefCell},
+    path::PathBuf,
     rc::{Rc, Weak},
     sync::{
         Arc,
@@ -69,6 +70,7 @@ fn provider_name(id: &str) -> &str {
         "orphans" => "unused packages",
         "large-files" => "large files",
         "duplicates" => "duplicate files",
+        "dev-caches" => "developer caches",
         other => other,
     }
 }
@@ -342,6 +344,9 @@ impl Page {
         }
 
         let checks: Rc<RefCell<Vec<gtk::CheckButton>>> = Rc::default();
+        // The group box is ticked, empty, or shows a dash for a partial choice.
+        let master = gtk::CheckButton::new();
+        sync_master(&master, &s.items);
         for (j, it) in s.items.iter().enumerate() {
             let r = adw::ActionRow::new();
             r.set_use_markup(false);
@@ -355,18 +360,21 @@ impl Page {
             r.add_suffix(&l);
             r.set_activatable_widget(Some(&c));
             let w: Weak<Page> = Rc::downgrade(self);
+            let m = master.downgrade();
             c.connect_toggled(move |c| {
                 let Some(p) = w.upgrade() else { return };
                 if let Some(it) = p.sugs.borrow_mut().get_mut(idx).and_then(|s| s.items.get_mut(j)) {
                     it.selected = c.is_active();
+                }
+                let items = p.sugs.borrow().get(idx).map(|s| s.items.clone()).unwrap_or_default();
+                if let Some(m) = m.upgrade() {
+                    sync_master(&m, &items);
                 }
                 p.update_clean_button();
             });
             checks.borrow_mut().push(c);
             row.add_row(&r);
         }
-        let master = gtk::CheckButton::new();
-        master.set_active(s.items.iter().all(|i| i.selected));
         master.set_valign(gtk::Align::Center);
         master.set_tooltip_text(Some("Select or clear everything in this group"));
         let cs = checks.clone();
@@ -468,13 +476,19 @@ impl Page {
             parts.push(format!("{} moved to the Trash", size(o.trashed)));
         }
         if o.commands_ok > 0 {
-            parts.push(format!("{} administrator task(s) ran", o.commands_ok));
+            let tasks = if o.commands_ok == 1 {
+                "1 administrator task".to_string()
+            } else {
+                format!("{} administrator tasks", o.commands_ok)
+            };
+            let delta = r.free_delta().filter(|d| *d > 0).map(|d| format!(" freed about {}", size(d as u64)));
+            parts.push(format!("{tasks}{}", delta.unwrap_or_else(|| " ran".into())));
         }
         if !o.errors.is_empty() {
             parts.push(format!("{} failed", o.errors.len()));
         }
         let summary = if parts.is_empty() { "Nothing was removed".to_string() } else { parts.join(", ") };
-        if let Err(e) = self.state.db.add_cleanup_run("manual", o.freed.min(i64::MAX as u64) as i64, &summary) {
+        if let Err(e) = self.state.db.add_cleanup_run("manual", r.freed().min(i64::MAX as u64) as i64, &summary) {
             tracing::warn!("could not save cleanup history: {e}");
         }
         self.refresh_history();
@@ -485,7 +499,7 @@ impl Page {
         }
         if let Some(d) = r.free_delta() {
             let sign = if d < 0 { "-" } else { "" };
-            body.push(format!("Free space on your home drive changed by {sign}{}.", size(d.unsigned_abs())));
+            body.push(format!("Free space on your drives changed by {sign}{}.", size(d.unsigned_abs())));
         }
         if !o.errors.is_empty() {
             body.push(format!("\nProblems:\n{}", o.errors.iter().take(4).cloned().collect::<Vec<_>>().join("\n")));
@@ -498,6 +512,18 @@ impl Page {
         d.present(Some(&self.dialog));
         self.set_mode(Mode::Idle, "");
         self.scan();
+    }
+}
+
+/// Tick the group box when every item is chosen, clear it when none is, and
+/// show it as partly chosen in between.
+fn sync_master(master: &gtk::CheckButton, items: &[Item]) {
+    let n = items.iter().filter(|i| i.selected).count();
+    master.set_inconsistent(n > 0 && n < items.len());
+    if n == 0 {
+        master.set_active(false);
+    } else if n == items.len() {
+        master.set_active(true);
     }
 }
 
@@ -561,36 +587,47 @@ fn review_text(selection: &[(String, Vec<Item>)], plans: &[(String, Plan)]) -> S
 
 /// Which page to open first.
 pub enum Start {
-    Cleanup,
+    /// Mounted drives and how full they are.
+    Drives,
+    /// The folder usage breakdown, starting at this folder.
+    Usage(PathBuf),
     /// The Health page, with the disk that is or holds this device opened.
     Health(Option<String>),
 }
 
-pub fn show(parent: &gtk::Window, state: Rc<AppState>) {
-    show_at(parent, state, Start::Cleanup);
-}
-
-pub fn show_at(parent: &gtk::Window, state: Rc<AppState>, start: Start) {
+/// `on_open`, when given, lets the Drives page show a drive in the active pane.
+pub fn show_at(parent: &gtk::Window, state: Rc<AppState>, start: Start, on_open: Option<Rc<dyn Fn(PathBuf)>>) {
     // Pick up what scheduled runs recorded since the last time.
     let _ = state.db.import_scheduled_runs(&cleanup_schedule::recorded_runs(&cleanup_schedule::Paths::detect()));
-    let dialog = adw::Dialog::builder().title("Disk Manager").content_width(720).content_height(640).build();
+    let dialog = adw::Dialog::builder().title("Disk Manager").content_width(760).content_height(660).build();
     let page = Page::new(parent, state, &dialog);
     let health = dialogs::disk_health::HealthPage::new(parent, &dialog);
+    let usage_root = match &start {
+        Start::Usage(p) => p.clone(),
+        _ => glib::home_dir(),
+    };
+    let usage = dialogs::storage::UsageView::new(usage_root);
+    let drives = dialogs::storage::drives_page(parent, on_open, &dialog);
 
+    let icon = crate::application::icons::themed;
     let stack = adw::ViewStack::new();
-    stack.add_titled(&page.widget, Some("cleanup"), "Cleanup");
-    stack.add_titled(&health.widget, Some("health"), "Health");
+    stack.add_titled_with_icon(&drives, Some("drives"), "Drives", icon("luma-drive-symbolic"));
+    stack.add_titled_with_icon(&usage.widget, Some("usage"), "Usage", icon("luma-folder-symbolic"));
+    stack.add_titled_with_icon(&page.widget, Some("cleanup"), "Cleanup", icon("luma-trash-symbolic"));
+    stack.add_titled_with_icon(&health.widget, Some("health"), "Health", icon("luma-activity-symbolic"));
     // Without a systemd user session there is nothing to schedule with.
     if cleanup_schedule::available(&ToolSet::detect()) {
         let schedule = dialogs::disk_schedule::SchedulePage::new(parent, &dialog);
-        stack.add_titled(&schedule.widget, Some("schedule"), "Schedule");
+        stack.add_titled_with_icon(&schedule.widget, Some("schedule"), "Schedule", icon("luma-history-symbolic"));
     }
-    let h = health.clone();
-    stack.connect_visible_child_name_notify(move |s| {
-        if s.visible_child_name().as_deref() == Some("health") {
-            h.ensure_loaded();
-        }
-    });
+    // Pages that measure or ask for permission start only when first shown.
+    let (h, u) = (health.clone(), usage.clone());
+    let load = move |s: &adw::ViewStack| match s.visible_child_name().as_deref() {
+        Some("health") => h.ensure_loaded(),
+        Some("usage") => u.ensure_loaded(),
+        _ => {}
+    };
+    stack.connect_visible_child_name_notify(load.clone());
     let switcher = adw::ViewSwitcher::new();
     switcher.set_stack(Some(&stack));
     switcher.set_policy(adw::ViewSwitcherPolicy::Wide);
@@ -601,14 +638,22 @@ pub fn show_at(parent: &gtk::Window, state: Rc<AppState>, start: Start) {
     tv.set_content(Some(&stack));
     dialog.set_child(Some(&tv));
 
-    if let Start::Health(dev) = start {
-        if let Some(dev) = dev {
-            health.select(&dev);
+    match start {
+        Start::Drives => stack.set_visible_child_name("drives"),
+        Start::Usage(_) => stack.set_visible_child_name("usage"),
+        Start::Health(dev) => {
+            if let Some(dev) = dev {
+                health.select(&dev);
+            }
+            stack.set_visible_child_name("health");
         }
-        stack.set_visible_child_name("health");
     }
-    let p = page.clone();
-    dialog.connect_closed(move |_| p.stop());
+    load(&stack);
+    let (p, u) = (page.clone(), usage.clone());
+    dialog.connect_closed(move |_| {
+        p.stop();
+        u.stop();
+    });
     dialog.present(Some(parent));
 }
 
@@ -616,7 +661,6 @@ pub fn show_at(parent: &gtk::Window, state: Rc<AppState>, start: Start) {
 mod tests {
     use super::*;
     use crate::core::diskmgr::CmdSpec;
-    use std::path::PathBuf;
 
     fn item(bytes: u64) -> Item {
         Item { label: "x".into(), path: None, bytes, selected: true }
@@ -624,7 +668,8 @@ mod tests {
 
     #[test]
     fn review_lists_exact_admin_commands_and_file_counts() {
-        let admin = CmdSpec { argv: vec!["/usr/bin/paccache".into(), "-r".into()], privileged: true };
+        let admin =
+            CmdSpec { argv: vec!["/usr/bin/pacman".into(), "-Sc".into(), "--noconfirm".into()], privileged: true };
         let plans = vec![
             ("user-cache".to_string(), Plan { actions: vec![Action::RemovePath(PathBuf::from("/h/.cache/a"))] }),
             ("large-files".to_string(), Plan { actions: vec![Action::TrashPath(PathBuf::from("/h/big.iso"))] }),
@@ -639,7 +684,7 @@ mod tests {
         assert!(t.contains("1 files, about") && t.contains("will be deleted permanently"), "{t}");
         assert!(t.contains("moved to the Trash"), "{t}");
         assert!(t.contains("/h/.cache/a") && t.contains("/h/big.iso"), "{t}");
-        assert!(t.contains("pkexec /usr/bin/paccache -r"), "{t}");
+        assert!(t.contains("pkexec /usr/bin/pacman -Sc --noconfirm"), "{t}");
         assert!(t.contains("administrator rights"), "{t}");
     }
 
