@@ -84,6 +84,7 @@ impl CleanupProvider for LargeFiles {
             scope: Scope::User,
             items,
             hint: None,
+            choice: false,
         }]
     }
 

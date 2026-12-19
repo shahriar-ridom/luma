@@ -62,6 +62,9 @@ pub struct Suggestion {
     pub items: Vec<Item>,
     /// For `SuggestOnly`: the command to show the user.
     pub hint: Option<Vec<String>>,
+    /// The items are alternative ways to do one job (keep 2 versions, or
+    /// none), so at most one is picked and the space is the largest one's.
+    pub choice: bool,
 }
 
 /// One step of a plan. A preview is just this list rendered, and a run
@@ -128,7 +131,10 @@ pub struct Env<'a> {
     /// Where system folders (`var/cache`, `var/log`) are looked up: `/`.
     pub sys: PathBuf,
     pub distro: Distro,
+    /// Administrator-safe tools: root-owned, in system folders.
     pub tools: ToolSet,
+    /// Tools only ever run as the user (see [`tools::USER_KNOWN`]).
+    pub user_tools: ToolSet,
     pub thresholds: Thresholds,
     pub runner: &'a dyn Runner,
 }
@@ -146,6 +152,7 @@ impl<'a> Env<'a> {
             sys: PathBuf::from("/"),
             distro: Distro::detect(),
             tools: ToolSet::detect(),
+            user_tools: ToolSet::detect_user(),
             thresholds: Thresholds::default(),
             home,
             runner,
@@ -161,6 +168,7 @@ impl<'a> Env<'a> {
             sys: home.join("sysroot"),
             distro: distro::parse_os_release(""),
             tools: ToolSet::default(),
+            user_tools: ToolSet::default(),
             thresholds: Thresholds::default(),
             home,
             runner,

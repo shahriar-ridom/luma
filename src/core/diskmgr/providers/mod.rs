@@ -2,9 +2,13 @@
 //! into [`Suggestion`]s, a selection into a [`Plan`], and a plan into deletes.
 
 mod aged;
-mod devcache;
+mod commands;
 mod dupes;
+mod folders;
+mod games;
 mod large;
+mod leftovers;
+mod projects;
 mod root;
 mod trash;
 
@@ -19,27 +23,99 @@ use gtk::gio::prelude::FileExt;
 use super::{Action, CleanupProvider, Env, Outcome, Plan, safety::PathPolicy};
 
 pub use aged::AgedFiles;
-pub use devcache::DevCaches;
+pub use commands::{Containers, FlatpakUnused, OllamaModels, RustToolchains};
 pub use dupes::DuplicateFiles;
+pub use folders::FolderCaches;
+pub use games::{GameRuntimes, WinePrefixes};
 pub use large::LargeFiles;
-pub use root::{Coredumps, Journal, Orphans, PkgCache};
+pub use leftovers::{AppCaches, ConfigBackups, DownloadLeftovers, PythonVenvs};
+pub use projects::ProjectArtifacts;
+pub use root::{Coredumps, Journal, Orphans, PacmanDownloads, PkgCache, SnapRevisions};
 pub use trash::TrashProvider;
 
-/// Everything the dialog offers: the user-level providers, then the ones that
-/// need administrator rights or only give advice. Scheduled runs never use
-/// this list.
-pub fn interactive_providers(heavy: bool) -> Vec<Box<dyn CleanupProvider>> {
-    let mut v = user_providers(heavy);
-    // Tool caches are emptied whole, so the age-based cache cleanup leaves
-    // their folders to them rather than offer the same files twice.
-    if let Some(i) = v.iter().position(|p| p.id() == "user-cache") {
-        v[i] = Box::new(AgedFiles::user_cache_without(devcache::CACHE_TOPS));
+/// Where a suggestion is listed in the dialog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Category {
+    System,
+    Developer,
+    Browsers,
+    Containers,
+    Desktop,
+}
+
+impl Category {
+    pub const ALL: [Category; 5] = [Self::System, Self::Developer, Self::Browsers, Self::Containers, Self::Desktop];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::System => "System and packages",
+            Self::Developer => "Developer tools",
+            Self::Browsers => "Browsers and apps",
+            Self::Containers => "Containers, VMs and AI",
+            Self::Desktop => "Desktop, games and files",
+        }
     }
-    v.push(Box::new(DevCaches));
-    v.push(Box::new(PkgCache::default()));
-    v.push(Box::new(Journal));
-    v.push(Box::new(Coredumps));
-    v.push(Box::new(Orphans));
+
+    /// The category of a provider id.
+    pub fn of(id: &str) -> Self {
+        match id {
+            "trash" | "pkg-cache" | "pkg-downloads" | "orphans" | "journal" | "coredumps" | "flatpak-unused"
+            | "snap-revisions" | "tmp-files" | "var-tmp-files" => Self::System,
+            "dev-caches" | "rust-toolchains" | "project-artifacts" => Self::Developer,
+            "browser-caches" | "app-caches" => Self::Browsers,
+            "docker" | "podman" | "ollama" | "ai-caches" | "venvs" => Self::Containers,
+            _ => Self::Desktop,
+        }
+    }
+}
+
+/// Everything the dialog offers: the user-level providers, then the ones that
+/// need administrator rights, run a program's own command, or only give
+/// advice. Scheduled runs never use this list. `heavy` adds the ones that walk
+/// the whole home folder.
+pub fn interactive_providers(heavy: bool) -> Vec<Box<dyn CleanupProvider>> {
+    let mut v: Vec<Box<dyn CleanupProvider>> = vec![
+        // System and packages
+        Box::new(TrashProvider),
+        Box::new(PkgCache::default()),
+        Box::new(PacmanDownloads),
+        Box::new(Orphans),
+        Box::new(Journal),
+        Box::new(Coredumps),
+        Box::new(FlatpakUnused),
+        Box::new(SnapRevisions),
+        Box::new(AgedFiles::tmp()),
+        Box::new(AgedFiles::var_tmp()),
+        // Developer tools
+        Box::new(FolderCaches::dev()),
+        Box::new(RustToolchains),
+        // Browsers and apps
+        Box::new(FolderCaches::browsers()),
+        Box::new(AppCaches),
+        // Containers, VMs and AI
+        Box::new(Containers { tool: "docker" }),
+        Box::new(Containers { tool: "podman" }),
+        Box::new(OllamaModels),
+        Box::new(FolderCaches::ai()),
+        Box::new(PythonVenvs),
+        // Desktop, games and files. Tool caches are emptied whole, so the
+        // age-based cache cleanup leaves their folders to them rather than
+        // offer the same files twice.
+        Box::new(AgedFiles::user_cache_without(folders::CACHE_TOPS)),
+        Box::new(AgedFiles::thumbnails()),
+        Box::new(AgedFiles::x11_logs()),
+        Box::new(FolderCaches::shaders()),
+        Box::new(FolderCaches::desktop()),
+        Box::new(DownloadLeftovers::default()),
+        Box::new(ConfigBackups),
+        Box::new(WinePrefixes),
+        Box::new(GameRuntimes),
+    ];
+    if heavy {
+        v.push(Box::new(ProjectArtifacts::default()));
+        v.push(Box::new(LargeFiles::default()));
+        v.push(Box::new(DuplicateFiles::default()));
+    }
     v
 }
 
@@ -150,8 +226,39 @@ mod tests {
         }
         assert!(!user.contains(&"dev-caches"), "tool caches are emptied whole, so only on request");
         let all: Vec<_> = interactive_providers(false).iter().map(|p| p.id()).collect();
-        assert_eq!(&all[all.len() - 5..], ["dev-caches", "pkg-cache", "journal", "coredumps", "orphans"]);
+        for id in ["dev-caches", "pkg-cache", "journal", "coredumps", "orphans", "docker", "flatpak-unused"] {
+            assert!(all.contains(&id), "{id}");
+        }
         assert_eq!(all.iter().filter(|id| **id == "user-cache").count(), 1);
+    }
+
+    #[test]
+    fn provider_ids_are_unique_and_heavy_ones_are_opt_in() {
+        let light: Vec<_> = interactive_providers(false).iter().map(|p| p.id()).collect();
+        let heavy: Vec<_> = interactive_providers(true).iter().map(|p| p.id()).collect();
+        let mut uniq = heavy.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), heavy.len(), "{heavy:?}");
+        for id in ["project-artifacts", "large-files", "duplicates"] {
+            assert!(!light.contains(&id) && heavy.contains(&id), "{id}");
+        }
+        // Each category gets something.
+        for c in Category::ALL {
+            assert!(heavy.iter().any(|id| Category::of(id) == c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn every_interactive_provider_copes_with_an_empty_home() {
+        let home = test_dir("registry-empty-all");
+        let runner = FakeRunner::ok();
+        let env = Env::rooted(home, &runner);
+        for p in interactive_providers(true) {
+            assert!(p.scan(&env, &AtomicBool::new(false)).is_empty(), "{}", p.id());
+            assert!(p.plan(&[], &env).actions.is_empty(), "{}", p.id());
+        }
+        assert!(runner.calls().iter().all(|c| !c.privileged));
     }
 
     #[test]

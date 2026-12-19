@@ -67,6 +67,8 @@ pub enum ScanEvent {
 }
 
 pub enum CleanEvent {
+    /// Provider id, as its part of the plan begins.
+    Working(String),
     /// Bytes removed or trashed so far.
     Progress(u64),
     Finished(CleanReport),
@@ -136,7 +138,19 @@ pub fn plan(env: &Env, selection: &[(String, Vec<Item>)]) -> Vec<(String, Plan)>
         .collect()
 }
 
+#[cfg(test)]
 pub fn clean(env: &Env, plans: &[(String, Plan)], cancel: &AtomicBool, progress: &dyn Fn(u64)) -> CleanReport {
+    clean_steps(env, plans, cancel, progress, &|_| {})
+}
+
+/// [`clean`], telling `step` which provider's part starts.
+pub fn clean_steps(
+    env: &Env,
+    plans: &[(String, Plan)],
+    cancel: &AtomicBool,
+    progress: &dyn Fn(u64),
+    step: &dyn Fn(&str),
+) -> CleanReport {
     let providers = interactive_providers(true);
     // Package caches and logs live on the system drive, which may not be the
     // one holding the home folder.
@@ -145,6 +159,7 @@ pub fn clean(env: &Env, plans: &[(String, Plan)], cancel: &AtomicBool, progress:
     let mut outcome = Outcome::default();
     for (id, plan) in plans {
         let Some(p) = providers.iter().find(|p| p.id() == id) else { continue };
+        step(id);
         let base = outcome.freed + outcome.trashed;
         outcome.merge(p.run(plan, env, cancel, &|n| progress(base + n)));
         if cancel.load(Ordering::Relaxed) {
@@ -197,9 +212,17 @@ pub fn spawn_clean(plans: Vec<(String, Plan)>) -> (Arc<AtomicBool>, Receiver<Cle
             let tools = ToolSet::detect();
             let runner = PkexecRunner::new(tools);
             let env = Env::detect(&runner);
-            let report = clean(&env, &plans, &c, &|n| {
-                let _ = tx.send_blocking(CleanEvent::Progress(n));
-            });
+            let report = clean_steps(
+                &env,
+                &plans,
+                &c,
+                &|n| {
+                    let _ = tx.send_blocking(CleanEvent::Progress(n));
+                },
+                &|id| {
+                    let _ = tx.send_blocking(CleanEvent::Working(id.to_string()));
+                },
+            );
             let _ = tx.send_blocking(CleanEvent::Finished(report));
         })
         .expect("spawn disk manager clean thread");
@@ -328,6 +351,66 @@ pub fn spawn_check(volume: String) -> Receiver<Result<CheckResult, String>> {
 
 #[cfg(test)]
 mod tests {
+    /// Scans this machine for real and plans every suggestion with everything
+    /// ticked. A dry run: nothing is removed. `cargo test live_cleanup_scan -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_cleanup_scan() {
+        use crate::core::filesystem::human_size;
+        let runner = StdRunner::default();
+        let env = Env::detect(&runner);
+        let cancel = AtomicBool::new(false);
+        let mut found = vec![];
+        let t0 = std::time::Instant::now();
+        scan(&env, true, &cancel, |ev| match ev {
+            ScanEvent::Working(id) => eprintln!("[{:>6.1}s] scanning {id}", t0.elapsed().as_secs_f32()),
+            ScanEvent::Found(s) => found.push(s),
+            ScanEvent::Done => {}
+        });
+        for s in &found {
+            println!(
+                "\n== {} [{}] {:?}/{:?} choice={} est={}",
+                s.title,
+                s.id,
+                s.risk,
+                s.scope,
+                s.choice,
+                s.est_bytes.map(|b| human_size(b as i64)).unwrap_or_default()
+            );
+            println!("   {}", s.detail);
+            if let Some(h) = &s.hint {
+                println!("   hint: {}", shell_words::join(h));
+            }
+            for it in s.items.iter().take(12) {
+                println!("   [{}] {} — {}", if it.selected { "x" } else { " " }, it.label, human_size(it.bytes as i64));
+            }
+            if s.items.len() > 12 {
+                println!("   … {} more", s.items.len() - 12);
+            }
+            // Plan each option alone, as the dialog would.
+            for (k, _) in s.items.iter().enumerate().take(12) {
+                let sel: Vec<Item> =
+                    s.items.iter().enumerate().map(|(j, i)| Item { selected: j == k, ..i.clone() }).collect();
+                let plans = plan(&env, &[(s.id.clone(), sel)]);
+                for (_, p) in &plans {
+                    let first = p.actions.first().map(|a| format!("{a:?}")).unwrap_or_default();
+                    println!(
+                        "      plan #{k}: {} actions, first {}",
+                        p.actions.len(),
+                        first.chars().take(160).collect::<String>()
+                    );
+                }
+                assert!(
+                    !plans.is_empty() || s.items[k].bytes == 0 || s.scope == crate::core::diskmgr::Scope::Root,
+                    "{}: option {k} ({}) plans nothing",
+                    s.id,
+                    s.items[k].label
+                );
+            }
+        }
+        eprintln!("done in {:.1}s, {} suggestions", t0.elapsed().as_secs_f32(), found.len());
+    }
+
     use super::*;
     use crate::core::diskmgr::exec::FakeRunner;
     use std::{
@@ -403,9 +486,9 @@ mod tests {
         use std::io::ErrorKind;
         let r = PkexecRunner::new(ToolSet::detect());
         let cancel = AtomicBool::new(false);
-        let rm = CmdSpec { argv: vec!["/usr/bin/rm".into(), "-rf".into(), "/".into()], privileged: true };
+        let rm = CmdSpec { argv: vec!["/usr/bin/rm".into(), "-rf".into(), "/".into()], privileged: true, stdin: None };
         assert_eq!(r.run(&rm, &cancel).unwrap_err().kind(), ErrorKind::PermissionDenied);
-        let sh = CmdSpec { argv: vec!["/bin/sh".into(), "-c".into(), "id".into()], privileged: true };
+        let sh = CmdSpec { argv: vec!["/bin/sh".into(), "-c".into(), "id".into()], privileged: true, stdin: None };
         assert_eq!(r.run(&sh, &cancel).unwrap_err().kind(), ErrorKind::PermissionDenied);
         // Unprivileged commands still run as the user.
         assert!(r.run(&CmdSpec::user(["true"]), &cancel).unwrap().success());

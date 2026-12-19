@@ -24,9 +24,17 @@ pub const KNOWN: &[&str] = &[
     "apk",
     "xbps-remove",
     "find",
+    "paccache",
+    "snap",
     "install",
     "dbus-update-activation-environment",
 ];
+
+/// Programs that cleanup runs as the current user only. They may live
+/// anywhere on `$PATH` (rustup in `~/.cargo/bin`, for instance), because
+/// nothing found this way is ever run with administrator rights: the pkexec
+/// runner only accepts programs from [`ToolSet::detect`].
+pub const USER_KNOWN: &[&str] = &["flatpak", "docker", "podman", "ollama", "rustup", "snap"];
 
 /// Where the tools are looked up, in this order. Only system folders, never
 /// `$PATH`: several of these run as root through pkexec (and pkexec itself
@@ -62,6 +70,22 @@ impl ToolSet {
         Self { found }
     }
 
+    /// [`USER_KNOWN`] programs from `$PATH` and the usual per-user folders,
+    /// for commands run as the user. Never pass this set to the pkexec runner.
+    pub fn detect_user() -> Self {
+        let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).filter(|d| d.is_absolute()).collect())
+            .unwrap_or_default();
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            dirs.push(home.join(".cargo/bin"));
+            dirs.push(home.join(".local/bin"));
+        }
+        dirs.extend(SYSTEM_DIRS.iter().map(PathBuf::from));
+        let found =
+            USER_KNOWN.iter().filter_map(|n| find_executable(&dirs, n).map(|p| ((*n).to_string(), p))).collect();
+        Self { found }
+    }
+
     pub fn has(&self, name: &str) -> bool {
         self.found.contains_key(name)
     }
@@ -80,6 +104,11 @@ pub fn trusted(name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 fn find_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    find_executable(dirs, name)
+}
+
+/// The first executable `name` in `dirs`, with no ownership check.
+fn find_executable(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     dirs.iter()
         .map(|d| d.join(name))

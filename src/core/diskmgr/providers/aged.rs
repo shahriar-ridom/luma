@@ -25,6 +25,11 @@ pub struct AgedFiles {
     also_deny: &'static [&'static str],
     days: fn(&Thresholds) -> u32,
     name_ok: fn(&str) -> bool,
+    /// Only files owned by the user who owns the home folder: for shared
+    /// folders such as /tmp.
+    owner_only: bool,
+    preselect: bool,
+    risk: Risk,
 }
 
 impl AgedFiles {
@@ -40,6 +45,43 @@ impl AgedFiles {
             also_deny: &[],
             days: |t| t.cache_days,
             name_ok: |_| true,
+            owner_only: false,
+            preselect: true,
+            risk: Risk::Safe,
+        }
+    }
+
+    /// Your own old files in `/tmp`.
+    pub fn tmp() -> Self {
+        Self {
+            id: "tmp-files",
+            title: "Old temporary files in /tmp",
+            detail: "Your own files in /tmp not used for a week. Usually cleared at restart; look before removing.",
+            root: |e| e.sys.join("tmp"),
+            ..Self::temp_base()
+        }
+    }
+
+    /// Your own old files in `/var/tmp`, which survives restarts.
+    pub fn var_tmp() -> Self {
+        Self {
+            id: "var-tmp-files",
+            title: "Old temporary files in /var/tmp",
+            detail: "Your own files in /var/tmp not used for a week. This folder is kept across restarts.",
+            root: |e| e.sys.join("var/tmp"),
+            ..Self::temp_base()
+        }
+    }
+
+    fn temp_base() -> Self {
+        Self {
+            deny: &[],
+            also_deny: &[],
+            days: |_| 7,
+            owner_only: true,
+            preselect: false,
+            risk: Risk::Review,
+            ..Self::user_cache()
         }
     }
 
@@ -58,6 +100,9 @@ impl AgedFiles {
             also_deny: &[],
             days: |t| t.thumbnail_days,
             name_ok: |_| true,
+            owner_only: false,
+            preselect: true,
+            risk: Risk::Safe,
         }
     }
 
@@ -71,7 +116,16 @@ impl AgedFiles {
             also_deny: &[],
             days: |t| t.cache_days,
             name_ok: |n| n.ends_with(".old"),
+            owner_only: false,
+            preselect: true,
+            risk: Risk::Safe,
         }
+    }
+
+    fn owner(&self, env: &Env) -> Option<u32> {
+        // u32::MAX matches nobody: if the home folder cannot be read, nothing in
+        // a shared folder is offered.
+        self.owner_only.then(|| fs::metadata(&env.home).map_or(u32::MAX, |m| m.uid()))
     }
 
     fn policy(&self, env: &Env) -> PathPolicy {
@@ -79,7 +133,7 @@ impl AgedFiles {
     }
 
     /// Files under `top` that may go, with their sizes.
-    fn eligible(&self, top: &Path, policy: &PathPolicy, cancel: &AtomicBool) -> Vec<(PathBuf, u64)> {
+    fn eligible(&self, top: &Path, policy: &PathPolicy, cancel: &AtomicBool, uid: Option<u32>) -> Vec<(PathBuf, u64)> {
         if policy.check_location(top).is_err() {
             return vec![];
         }
@@ -95,14 +149,17 @@ impl AgedFiles {
             }
             // Never follows links: a link is judged and removed as itself.
             let Ok(md) = fs::symlink_metadata(&p) else { continue };
-            if md.dev() != root_dev {
+            if md.dev() != root_dev || uid.is_some_and(|u| md.uid() != u) {
                 continue;
             }
             if md.is_dir() {
                 if let Ok(rd) = fs::read_dir(&p) {
                     stack.extend(rd.flatten().map(|e| e.path()));
                 }
-            } else if p.file_name().is_some_and(|n| (self.name_ok)(&n.to_string_lossy()))
+            } else if (md.is_file() || md.file_type().is_symlink())
+                // Sockets and pipes belong to running programs (ssh-agent,
+                // tmux) and keep old times while in use: never offered.
+                && p.file_name().is_some_and(|n| (self.name_ok)(&n.to_string_lossy()))
                 && policy.check_age(&md, now).is_ok()
             {
                 out.push((p, md.len()));
@@ -123,6 +180,7 @@ impl CleanupProvider for AgedFiles {
 
     fn scan(&self, env: &Env, cancel: &AtomicBool) -> Vec<Suggestion> {
         let policy = self.policy(env);
+        let uid = self.owner(env);
         let Ok(rd) = fs::read_dir((self.root)(env)) else { return vec![] };
         let mut entries: Vec<PathBuf> = rd
             .flatten()
@@ -137,12 +195,12 @@ impl CleanupProvider for AgedFiles {
         let items: Vec<Item> = entries
             .into_iter()
             .filter_map(|p| {
-                let bytes: u64 = self.eligible(&p, &policy, cancel).iter().map(|f| f.1).sum();
+                let bytes: u64 = self.eligible(&p, &policy, cancel, uid).iter().map(|f| f.1).sum();
                 (bytes > 0).then(|| Item {
                     label: p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                     path: Some(p),
                     bytes,
-                    selected: true,
+                    selected: self.preselect,
                 })
             })
             .collect();
@@ -154,21 +212,23 @@ impl CleanupProvider for AgedFiles {
             title: self.title.into(),
             detail: self.detail.into(),
             est_bytes: Some(items.iter().map(|i| i.bytes).sum()),
-            risk: Risk::Safe,
+            risk: self.risk,
             scope: Scope::User,
             items,
             hint: None,
+            choice: false,
         }]
     }
 
     fn plan(&self, selection: &[Item], env: &Env) -> Plan {
         let policy = self.policy(env);
+        let uid = self.owner(env);
         let never = AtomicBool::new(false);
         let actions = selection
             .iter()
             .filter(|i| i.selected)
             .filter_map(|i| i.path.as_deref())
-            .flat_map(|p| self.eligible(p, &policy, &never))
+            .flat_map(|p| self.eligible(p, &policy, &never, uid))
             .map(|(p, _)| Action::RemovePath(p))
             .collect();
         Plan { actions }
@@ -303,6 +363,41 @@ mod tests {
         assert!(p.scan(&env, &AtomicBool::new(false)).is_empty());
         env.thresholds.cache_days = 0;
         assert_eq!(p.scan(&env, &AtomicBool::new(false)).len(), 1, "0 days still means at least the 24h floor");
+    }
+
+    #[test]
+    fn temp_files_are_old_own_files_and_not_preselected() {
+        let home = test_dir("aged-tmp");
+        let runner = FakeRunner::ok();
+        let env = Env::rooted(home.clone(), &runner);
+        let tmp = env.sys.join("tmp");
+        test_file(&tmp.join("build-123/old.o"), 700, 30);
+        test_file(&tmp.join("build-123/new.o"), 50, 1);
+        test_file(&tmp.join("fresh.log"), 50, 2);
+        let sock_dir = tmp.join("ssh-agent");
+        fs::create_dir_all(&sock_dir).unwrap();
+        let _sock = std::os::unix::net::UnixListener::bind(sock_dir.join("agent.1")).unwrap();
+        let t = SystemTime::now() - Duration::from_secs(30 * 86400);
+        let secs = t.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let tv = nix::sys::time::TimeVal::new(secs, 0);
+        nix::sys::stat::lutimes(&sock_dir.join("agent.1"), &tv, &tv).unwrap();
+        let p = AgedFiles::tmp();
+        let s = &p.scan(&env, &AtomicBool::new(false))[0];
+        assert_eq!((s.risk, s.items.len()), (Risk::Review, 1));
+        assert_eq!((s.items[0].label.as_str(), s.items[0].bytes, s.items[0].selected), ("build-123", 700, false));
+        let mut items = s.items.clone();
+        items[0].selected = true;
+        let out = p.run(&p.plan(&items, &env), &env, &AtomicBool::new(false), &|_| {});
+        assert_eq!(out.freed, 700);
+        assert!(tmp.join("build-123/new.o").exists() && tmp.join("fresh.log").exists());
+        // Files of another owner are never offered.
+        let other = AgedFiles { owner_only: true, ..AgedFiles::tmp() };
+        let mut env2 = Env::rooted(home.clone(), &runner);
+        env2.home = PathBuf::from("/");
+        test_file(&tmp.join("mine-but-not-roots"), 700, 30);
+        if fs::metadata("/").unwrap().uid() != fs::metadata(&tmp).unwrap().uid() {
+            assert!(other.scan(&env2, &AtomicBool::new(false)).is_empty());
+        }
     }
 
     #[test]

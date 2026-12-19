@@ -16,7 +16,9 @@ use std::{
 };
 
 use crate::application::state::AppState;
-use crate::core::diskmgr::{Action, Distro, Item, Plan, Risk, Scope, Suggestion, ToolSet, privileged};
+use crate::core::diskmgr::{
+    Action, Distro, Item, Plan, Risk, Scope, Suggestion, ToolSet, privileged, providers::Category,
+};
 use crate::core::filesystem::human_size;
 use crate::services::{
     cleanup_schedule,
@@ -43,7 +45,9 @@ struct Page {
     dialog: adw::Dialog,
     parent: gtk::Window,
     state: Rc<AppState>,
-    list: gtk::ListBox,
+    /// Results, one titled list per category, hidden while empty.
+    list: gtk::Box,
+    sections: Vec<(Category, gtk::Box, gtk::ListBox)>,
     empty: gtk::Label,
     history_box: gtk::Box,
     history: gtk::ListBox,
@@ -71,6 +75,25 @@ fn provider_name(id: &str) -> &str {
         "large-files" => "large files",
         "duplicates" => "duplicate files",
         "dev-caches" => "developer caches",
+        "pkg-downloads" => "leftover pacman downloads",
+        "flatpak-unused" => "unused Flatpak runtimes",
+        "snap-revisions" => "old snap revisions",
+        "tmp-files" | "var-tmp-files" => "temporary files",
+        "rust-toolchains" => "Rust toolchains",
+        "project-artifacts" => "old project build folders",
+        "browser-caches" => "browser caches",
+        "app-caches" => "app caches",
+        "docker" => "Docker",
+        "podman" => "Podman",
+        "ollama" => "Ollama models",
+        "ai-caches" => "AI model caches",
+        "venvs" => "Python environments",
+        "shader-caches" => "shader caches",
+        "desktop-caches" => "desktop caches",
+        "downloads" => "the Downloads folder",
+        "config-backups" => "config backups",
+        "wine-prefixes" => "Wine and Proton prefixes",
+        "game-runtimes" => "game runners",
         other => other,
     }
 }
@@ -102,17 +125,34 @@ impl Page {
 
         let scan_btn = gtk::Button::with_label("Scan");
         scan_btn.add_css_class("suggested-action");
-        let heavy = gtk::CheckButton::with_label("Include large files and duplicates (slower)");
+        let heavy = gtk::CheckButton::with_label(
+            "Also search all my folders: old project build folders, large files and duplicates (slower)",
+        );
         heavy.set_hexpand(true);
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         margin(&controls, 12, 4);
         controls.append(&heavy);
         controls.append(&scan_btn);
 
-        let list = gtk::ListBox::new();
-        list.add_css_class("boxed-list");
-        list.set_selection_mode(gtk::SelectionMode::None);
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 18);
         list.set_visible(false);
+        let sections: Vec<(Category, gtk::Box, gtk::ListBox)> = Category::ALL
+            .into_iter()
+            .map(|c| {
+                let title = gtk::Label::new(Some(c.title()));
+                title.add_css_class("heading");
+                title.set_xalign(0.0);
+                let rows = gtk::ListBox::new();
+                rows.add_css_class("boxed-list");
+                rows.set_selection_mode(gtk::SelectionMode::None);
+                let section = gtk::Box::new(gtk::Orientation::Vertical, 8);
+                section.append(&title);
+                section.append(&rows);
+                section.set_visible(false);
+                list.append(&section);
+                (c, section, rows)
+            })
+            .collect();
         let empty = gtk::Label::new(Some("Press Scan to look for things you can clean up."));
         empty.add_css_class("dim-label");
         empty.set_margin_top(24);
@@ -165,6 +205,7 @@ impl Page {
             parent: parent.clone(),
             state,
             list,
+            sections,
             empty,
             history_box,
             history,
@@ -262,8 +303,11 @@ impl Page {
 
     fn reset_results(&self) {
         self.sugs.borrow_mut().clear();
-        while let Some(c) = self.list.first_child() {
-            self.list.remove(&c);
+        for (_, section, rows) in &self.sections {
+            while let Some(c) = rows.first_child() {
+                rows.remove(&c);
+            }
+            section.set_visible(false);
         }
         self.list.set_visible(false);
         self.empty.set_visible(false);
@@ -302,6 +346,16 @@ impl Page {
         });
     }
 
+    /// Show `row` in the list of its provider's category.
+    fn append_row(&self, id: &str, row: &impl IsA<gtk::Widget>) {
+        let cat = Category::of(id);
+        if let Some((_, section, rows)) = self.sections.iter().find(|(c, _, _)| *c == cat) {
+            rows.append(row);
+            section.set_visible(true);
+        }
+        self.list.set_visible(true);
+    }
+
     fn add_suggestion(self: &Rc<Self>, s: Suggestion) {
         let idx = self.sugs.borrow().len();
         let row = adw::ExpanderRow::new();
@@ -338,33 +392,54 @@ impl Page {
                 });
                 row.add_suffix(&copy);
             }
-            self.list.append(&row);
-            self.list.set_visible(true);
+            self.append_row(&s.id, &row);
             return;
         }
 
-        let checks: Rc<RefCell<Vec<gtk::CheckButton>>> = Rc::default();
+        let checks: Vec<gtk::CheckButton> = s
+            .items
+            .iter()
+            .map(|it| {
+                let c = gtk::CheckButton::new();
+                c.set_active(it.selected);
+                c.set_valign(gtk::Align::Center);
+                c
+            })
+            .collect();
+        // Weak, so a box's handler does not keep its own row alive.
+        let weak: Vec<glib::WeakRef<gtk::CheckButton>> = checks.iter().map(|c| c.downgrade()).collect();
         // The group box is ticked, empty, or shows a dash for a partial choice.
+        // Alternatives have none: only one of them can be picked.
         let master = gtk::CheckButton::new();
         sync_master(&master, &s.items);
-        for (j, it) in s.items.iter().enumerate() {
+        for (j, (it, c)) in s.items.iter().zip(&checks).enumerate() {
             let r = adw::ActionRow::new();
             r.set_use_markup(false);
             r.set_title(&it.label);
-            let c = gtk::CheckButton::new();
-            c.set_active(it.selected);
-            c.set_valign(gtk::Align::Center);
-            r.add_prefix(&c);
-            let l = gtk::Label::new(Some(&size(it.bytes)));
-            l.add_css_class("dim-label");
-            r.add_suffix(&l);
-            r.set_activatable_widget(Some(&c));
+            r.set_title_lines(2);
+            r.add_prefix(c);
+            // Some sizes cannot be read without administrator rights.
+            if it.bytes > 0 {
+                let l = gtk::Label::new(Some(&size(it.bytes)));
+                l.add_css_class("dim-label");
+                l.add_css_class("numeric");
+                r.add_suffix(&l);
+            }
+            r.set_activatable_widget(Some(c));
             let w: Weak<Page> = Rc::downgrade(self);
             let m = master.downgrade();
+            let others = weak.clone();
+            let choice = s.choice;
             c.connect_toggled(move |c| {
                 let Some(p) = w.upgrade() else { return };
                 if let Some(it) = p.sugs.borrow_mut().get_mut(idx).and_then(|s| s.items.get_mut(j)) {
                     it.selected = c.is_active();
+                }
+                if choice && c.is_active() {
+                    // Picking one alternative drops the one picked before.
+                    for o in others.iter().enumerate().filter(|(k, _)| *k != j).filter_map(|(_, o)| o.upgrade()) {
+                        o.set_active(false);
+                    }
                 }
                 let items = p.sugs.borrow().get(idx).map(|s| s.items.clone()).unwrap_or_default();
                 if let Some(m) = m.upgrade() {
@@ -372,22 +447,23 @@ impl Page {
                 }
                 p.update_clean_button();
             });
-            checks.borrow_mut().push(c);
             row.add_row(&r);
         }
-        master.set_valign(gtk::Align::Center);
-        master.set_tooltip_text(Some("Select or clear everything in this group"));
-        let cs = checks.clone();
-        master.connect_toggled(move |m| {
-            for c in cs.borrow().iter() {
-                c.set_active(m.is_active());
-            }
-        });
-        row.add_prefix(&master);
+        if s.choice {
+            row.set_subtitle(&format!("{}\nPick one option.", s.detail));
+        } else {
+            master.set_valign(gtk::Align::Center);
+            master.set_tooltip_text(Some("Select or clear everything in this group"));
+            master.connect_toggled(move |m| {
+                for c in weak.iter().filter_map(|c| c.upgrade()) {
+                    c.set_active(m.is_active());
+                }
+            });
+            row.add_prefix(&master);
+        }
 
+        self.append_row(&s.id, &row);
         self.sugs.borrow_mut().push(Sug { id: s.id, items: s.items });
-        self.list.append(&row);
-        self.list.set_visible(true);
         self.update_clean_button();
     }
 
@@ -453,10 +529,18 @@ impl Page {
         let (_cancel, rx) = diskmgr::spawn_clean(plans);
         let w = Rc::downgrade(self);
         glib::spawn_future_local(async move {
+            let working = RefCell::new(String::new());
             while let Ok(ev) = rx.recv().await {
                 let Some(p) = w.upgrade() else { return };
                 match ev {
-                    CleanEvent::Progress(n) => p.status.set_text(&format!("Cleaning… {} so far", size(n))),
+                    CleanEvent::Working(id) => {
+                        working.replace(provider_name(&id).to_string());
+                        p.status.set_text(&format!("Cleaning {}…", working.borrow()));
+                    }
+                    CleanEvent::Progress(n) if n > 0 => {
+                        p.status.set_text(&format!("Cleaning {}… {} so far", working.borrow(), size(n)))
+                    }
+                    CleanEvent::Progress(_) => {}
                     CleanEvent::Finished(report) => {
                         p.finished(&report);
                         return;
@@ -528,23 +612,28 @@ fn sync_master(master: &gtk::CheckButton, items: &[Item]) {
 }
 
 /// The review text: counts, sizes, a few example paths and the exact
-/// administrator commands, all taken from the real plan.
+/// commands, all taken from the real plan. Administrator commands are listed
+/// apart from the ones that run as the user.
 fn review_text(selection: &[(String, Vec<Item>)], plans: &[(String, Plan)]) -> String {
     let (mut deleted, mut trashed) = ((0usize, 0u64), (0usize, 0u64));
-    let mut admin_bytes = 0u64;
+    let (mut admin_bytes, mut user_bytes) = (0u64, 0u64);
     let mut samples: Vec<String> = vec![];
     let mut files = 0usize;
-    let mut admin: Vec<String> = vec![];
+    let (mut admin, mut user): (Vec<String>, Vec<String>) = (vec![], vec![]);
     for (id, plan) in plans {
         let bytes: u64 =
             selection.iter().filter(|(sid, _)| sid == id).flat_map(|(_, items)| items).map(|i| i.bytes).sum();
-        let n = plan.actions.iter().filter(|a| !matches!(a, Action::Exec(_))).count();
-        if plan.actions.iter().any(|a| matches!(a, Action::RemovePath(_))) {
-            deleted = (deleted.0 + n, deleted.1 + bytes);
-        } else if plan.actions.iter().any(|a| matches!(a, Action::TrashPath(_))) {
-            trashed = (trashed.0 + n, trashed.1 + bytes);
-        } else {
+        let count = |f: fn(&Action) -> bool| plan.actions.iter().filter(|a| f(a)).count();
+        let removes = count(|a| matches!(a, Action::RemovePath(_)));
+        let trashes = count(|a| matches!(a, Action::TrashPath(_)));
+        if removes > 0 {
+            deleted = (deleted.0 + removes, deleted.1 + bytes);
+        } else if trashes > 0 {
+            trashed = (trashed.0 + trashes, trashed.1 + bytes);
+        } else if plan.actions.iter().any(|a| matches!(a, Action::Exec(c) if c.privileged)) {
             admin_bytes += bytes;
+        } else {
+            user_bytes += bytes;
         }
         for a in &plan.actions {
             match a {
@@ -555,16 +644,18 @@ fn review_text(selection: &[(String, Vec<Item>)], plans: &[(String, Plan)]) -> S
                     }
                 }
                 Action::Exec(c) if c.privileged => admin.push(privileged::display(c)),
-                Action::Exec(c) => admin.push(c.display()),
+                Action::Exec(c) => user.push(c.display()),
             }
         }
     }
+    let plural = |n: usize| if n == 1 { "1 file or folder".to_string() } else { format!("{n} files and folders") };
+    let about = |b: u64| if b > 0 { format!(" (about {})", size(b)) } else { String::new() };
     let mut lines = vec![];
     if deleted.0 > 0 {
-        lines.push(format!("{} files, about {}, will be deleted permanently.", deleted.0, size(deleted.1)));
+        lines.push(format!("{}, about {}, will be deleted permanently.", plural(deleted.0), size(deleted.1)));
     }
     if trashed.0 > 0 {
-        lines.push(format!("{} files, about {}, will be moved to the Trash.", trashed.0, size(trashed.1)));
+        lines.push(format!("{}, about {}, will be moved to the Trash.", plural(trashed.0), size(trashed.1)));
     }
     if files > 0 {
         lines.push(String::new());
@@ -573,13 +664,21 @@ fn review_text(selection: &[(String, Vec<Item>)], plans: &[(String, Plan)]) -> S
             lines.push(format!("…and {} more.", files - 6));
         }
     }
+    if !user.is_empty() {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push(format!("These commands run as you{}:", about(user_bytes)));
+        lines.extend(user);
+    }
     if !admin.is_empty() {
         if !lines.is_empty() {
             lines.push(String::new());
         }
-        let about = if admin_bytes > 0 { format!(" (about {})", size(admin_bytes)) } else { String::new() };
-        lines
-            .push(format!("These run with administrator rights{about}. You will be asked for your password for each:"));
+        lines.push(format!(
+            "These run with administrator rights{}. You will be asked for your password for each:",
+            about(admin_bytes)
+        ));
         lines.extend(admin);
     }
     lines.join("\n")
@@ -668,8 +767,11 @@ mod tests {
 
     #[test]
     fn review_lists_exact_admin_commands_and_file_counts() {
-        let admin =
-            CmdSpec { argv: vec!["/usr/bin/pacman".into(), "-Sc".into(), "--noconfirm".into()], privileged: true };
+        let admin = CmdSpec {
+            argv: vec!["/usr/bin/pacman".into(), "-Sc".into(), "--noconfirm".into()],
+            privileged: true,
+            stdin: None,
+        };
         let plans = vec![
             ("user-cache".to_string(), Plan { actions: vec![Action::RemovePath(PathBuf::from("/h/.cache/a"))] }),
             ("large-files".to_string(), Plan { actions: vec![Action::TrashPath(PathBuf::from("/h/big.iso"))] }),
@@ -681,11 +783,21 @@ mod tests {
             ("pkg-cache".to_string(), vec![item(8192)]),
         ];
         let t = review_text(&sel, &plans);
-        assert!(t.contains("1 files, about") && t.contains("will be deleted permanently"), "{t}");
+        assert!(t.contains("1 file or folder, about") && t.contains("will be deleted permanently"), "{t}");
         assert!(t.contains("moved to the Trash"), "{t}");
         assert!(t.contains("/h/.cache/a") && t.contains("/h/big.iso"), "{t}");
         assert!(t.contains("pkexec /usr/bin/pacman -Sc --noconfirm"), "{t}");
         assert!(t.contains("administrator rights"), "{t}");
+    }
+
+    #[test]
+    fn review_separates_user_commands_from_admin_ones() {
+        let docker = CmdSpec::user(["/usr/bin/docker", "system", "prune", "-a", "-f"]);
+        let plans = vec![("docker".to_string(), Plan { actions: vec![Action::Exec(docker)] })];
+        let t = review_text(&[("docker".to_string(), vec![item(5 << 30)])], &plans);
+        assert!(t.contains("These commands run as you (about 5"), "{t}");
+        assert!(t.contains("/usr/bin/docker system prune -a -f"), "{t}");
+        assert!(!t.contains("administrator") && !t.contains("pkexec"), "{t}");
     }
 
     #[test]

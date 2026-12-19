@@ -73,6 +73,7 @@ impl CleanupProvider for DuplicateFiles {
             scope: Scope::User,
             items,
             hint: None,
+            choice: false,
         }]
     }
 

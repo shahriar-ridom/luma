@@ -40,6 +40,11 @@ const CLOSE_UP: [f64; MAX_TIER + 1] = [0.0, 0.6, 0.6, 1.0];
 /// Spring stiffness (rad/s); critically damped, settles in ~280 ms, like
 /// the CSS transition on the controls.
 const OMEGA: f64 = 20.0;
+/// Scale of a control that has gone. Never exactly zero: GTK 4.24 divides
+/// by the scale when it walks the render tree for the compositor's
+/// background-blur region, and a zero scale turns the controls' rounded
+/// clips into NaN bounds, which crashes the renderer.
+const GONE: f64 = 0.01;
 
 #[derive(Default)]
 struct Spring {
@@ -103,6 +108,9 @@ struct Fit {
     tier: Cell<usize>,
     plans: RefCell<Vec<Plan>>,
     css: gtk::CssProvider,
+    /// Class that marks this window's header, so the generated CSS (loaded
+    /// for the whole display) only moves this window's controls.
+    scope: String,
     css_text: RefCell<String>,
     x: Spring,
     w: Spring,
@@ -142,7 +150,7 @@ impl Fit {
         for (i, w) in self.ordered(side).iter().enumerate() {
             let width = w.width() as f64;
             let collapse = self.collapse.iter().any(|(c, from)| c == w && tier >= *from);
-            let s = if collapse { 0.0 } else { SHRINK[tier] };
+            let s = if collapse { GONE } else { SHRINK[tier] };
             let cut = match (i, collapse) {
                 (0, _) => 0.0,
                 (_, true) => gap,
@@ -169,10 +177,11 @@ impl Fit {
         let mut css = String::new();
         for (t, p) in plans.iter().enumerate().skip(1) {
             for (name, dx, s) in &p.moves {
-                let fade = if *s == 0.0 { " opacity: 0;" } else { "" };
+                let fade = if *s == GONE { " opacity: 0;" } else { "" };
+                let scope = &self.scope;
                 let _ = writeln!(
                     css,
-                    "headerbar.fm-tier{t} #{name} {{ transform: translateX({dx:.2}px) scale({s:.3});{fade} }}"
+                    "headerbar.{scope}.fm-tier{t} #{name} {{ transform: translateX({dx:.2}px) scale({s:.3});{fade} }}"
                 );
             }
         }
@@ -337,12 +346,17 @@ pub fn install(
     let left = Side { container: container(&left), widgets: left, sign: -1.0 };
     let right = Side { container: container(&right), widgets: right, sign: 1.0 };
 
+    static NEXT_SCOPE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let scope = format!("fm-fit{}", NEXT_SCOPE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    header.add_css_class(&scope);
+
     let css = gtk::CssProvider::new();
-    gtk::style_context_add_provider_for_display(
-        &WidgetExt::display(&layer),
-        &css,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-    );
+    let display = WidgetExt::display(&layer);
+    gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    // The provider is display-wide: drop it with the window, or every
+    // closed window leaves its rules behind.
+    let c = css.clone();
+    layer.connect_destroy(move |_| gtk::style_context_remove_provider_for_display(&display, &c));
     let fit = Rc::new(Fit {
         layer: layer.clone(),
         island: island.clone(),
@@ -353,6 +367,7 @@ pub fn install(
         tier: Cell::new(0),
         plans: RefCell::default(),
         css,
+        scope,
         css_text: RefCell::default(),
         x: Spring::default(),
         w: Spring::default(),
