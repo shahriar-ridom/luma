@@ -4,6 +4,21 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2026-12-19
+
+- Disk Manager's Cleanup finds a lot more, and lists it in five groups: **System and packages**, **Developer tools**, **Browsers and apps**, **Containers, VMs and AI**, and **Desktop, games and files**. A group with nothing to offer stays hidden.
+  - System: pacman's half-finished `download-*` folders, unused packages (`pacman -Rn` of exactly the listed names, or `apt-get autoremove`), unused Flatpak runtimes, old snap revisions, and your own old files in `/tmp` and `/var/tmp`. Files of other users, sockets and pipes there are never offered.
+  - Developer tools: Deno, Poetry, Conda, ccache, sccache, Maven, rustup downloads, Puppeteer and Cypress join the caches 0.8.0 added, and Rust toolchains other than the default or active one can be uninstalled through `rustup`.
+  - Browsers and apps: caches of Chrome, Chromium, Brave, Firefox, LibreWolf, Zen, Vivaldi, Edge and Opera, and of Electron apps. A browser that is running isn't ticked.
+  - Containers, VMs and AI: unused Docker and Podman images and volumes (`system prune`, `volume prune`), Ollama models (`ollama rm`), Hugging Face and PyTorch downloads, and Python virtual environments. With a Docker daemon that only root can reach, the command to run yourself is shown instead.
+  - Desktop, games and files: GPU shader caches, the font cache, clipboard history, old installers and archives in Downloads, config backups, Proton prefixes and shader caches Steam left for games that are no longer installed, the default Wine prefix, Lutris runners no game uses, and the umu runtime. Prefixes, installers and backups can hold your own files, so they go to the Trash.
+  - With **Also search all my folders** ticked, the scan also finds `node_modules`, Cargo `target`, Python `.venv` and `dist` folders in projects you haven't touched for a while. None are ticked.
+- Some cleanups are a choice between ways of doing one job, and now show as one: the package cache can keep two versions of each package (`paccache`, when `pacman-contrib` is installed) or only the installed one (`pacman -Sc`), and the journal can be trimmed to a size or to an age.
+- The confirmation lists administrator commands apart from the commands that run as you.
+- Commands that run as you (`flatpak`, `docker`, `podman`, `ollama`, `rustup`, `snap`) are found on your `PATH` and in `~/.cargo/bin` and `~/.local/bin`. They are never run as administrator; those still come only from system folders.
+- **Fixed:** Luma could crash while the title bar narrowed with GTK 4.24. A title bar control that had collapsed was scaled to zero, which the compositor's blur pass turned into an invalid size.
+- **Fixed:** with several windows open, narrowing one moved the title bar controls of the others, and each closed window left its layout rules behind.
+
 ## [0.8.0] - 2026-12-18
 
 - Share: right-click files → **Share** to send them to another device or app. The menu is built each time it opens from what this computer has, and lists nothing that isn't installed.

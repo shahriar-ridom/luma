@@ -8,12 +8,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CmdSpec {
     pub argv: Vec<String>,
     /// Needs administrator rights. [`StdRunner`] refuses these; they only run
     /// through the interactive pkexec runner after the user confirms.
     pub privileged: bool,
+    /// Text fed to the program's input, for tools that only list what they
+    /// would do before asking (answered "n"). Nothing is fed when `None`.
+    pub stdin: Option<String>,
 }
 
 impl CmdSpec {
@@ -22,7 +25,13 @@ impl CmdSpec {
         I: IntoIterator<Item = S>,
         S: Into<String>,
     {
-        Self { argv: argv.into_iter().map(Into::into).collect(), privileged: false }
+        Self { argv: argv.into_iter().map(Into::into).collect(), privileged: false, stdin: None }
+    }
+
+    /// The same command with `text` fed to its input.
+    pub fn with_stdin(mut self, text: impl Into<String>) -> Self {
+        self.stdin = Some(text.into());
+        self
     }
 
     /// Display form for previews and confirm dialogs.
@@ -66,8 +75,17 @@ impl Runner for StdRunner {
         }
         let (prog, args) =
             cmd.argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty command"))?;
+        let input = if cmd.stdin.is_some() { Stdio::piped() } else { Stdio::null() };
         let mut child =
-            Command::new(prog).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+            Command::new(prog).args(args).stdin(input).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        if let (Some(mut w), Some(text)) = (child.stdin.take(), cmd.stdin.clone()) {
+            // A writer thread, so a program that never reads cannot block us;
+            // the pipe closes when it ends, which reads as end of input.
+            thread::spawn(move || {
+                use std::io::Write;
+                let _ = w.write_all(text.as_bytes());
+            });
+        }
         let out = child.stdout.take().map(reader);
         let err = child.stderr.take().map(reader);
         let start = Instant::now();
@@ -161,6 +179,15 @@ mod tests {
         assert_eq!(r.run(&slow, &AtomicBool::new(false)).unwrap_err().kind(), io::ErrorKind::TimedOut);
         let r = StdRunner::default();
         assert_eq!(r.run(&slow, &AtomicBool::new(true)).unwrap_err().kind(), io::ErrorKind::Interrupted);
+    }
+
+    #[test]
+    fn feeds_stdin_when_asked() {
+        let r = StdRunner::default();
+        let o = r.run(&CmdSpec::user(["sh", "-c", "read a; echo got:$a"]).with_stdin("n\n"), &AtomicBool::new(false));
+        assert_eq!(o.unwrap().stdout.trim(), "got:n");
+        let o = r.run(&CmdSpec::user(["sh", "-c", "read a || echo eof"]), &AtomicBool::new(false)).unwrap();
+        assert_eq!(o.stdout.trim(), "eof", "no input means end of input at once");
     }
 
     #[test]
