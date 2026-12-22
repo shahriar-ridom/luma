@@ -4,6 +4,18 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.10.0] - 2026-12-22
+
+- The Open and Save dialog has the main window's four views: Icons, List, Columns and Gallery, in the header or with `Ctrl+1` to `Ctrl+4`. It opens in the view you used there last. Columns picks one file at a time; use another view to select several.
+- The Open and Save dialog searches. Type in **Search** (`Ctrl+F`) to look through the current folder and every folder below it. The list shows which folder each result is in, and `Esc` goes back to the folder. Up to 1000 results are shown. In Recent, the field filters the list as before.
+- The Open and Save dialog lists the same drives as the sidebar, including second SSDs mounted from fstab and drives that aren't mounted yet. Clicking one of those mounts and opens it. Drives you plug in or remove while the dialog is open come and go.
+- Share lists phones connected through Zorin Connect and GSConnect.
+- **Fixed:** Share said no phone was nearby although KDE Connect could reach one. The menu showed the answer from the time before, and the first one was often asked before KDE Connect had found the phone. It now asks when the menu opens, and has KDE Connect look again when it finds nothing.
+- **Fixed:** phones whose KDE Connect ID contains dashes were left out of Share.
+- **Fixed:** Luma could crash when the activity island needed more room than the title bar had, for example when clicking it in a narrow window.
+- **Fixed:** in the Open and Save dialog, **Save** could be clicked in Recent but did nothing. It is now off until there is a folder to save to.
+- **Fixed:** in a short window, the Gallery's preview pushed the strip of files out of view. It now scrolls.
+
 ## [0.9.0] - 2026-12-19
 
 - Disk Manager's Cleanup finds a lot more, and lists it in five groups: **System and packages**, **Developer tools**, **Browsers and apps**, **Containers, VMs and AI**, and **Desktop, games and files**. A group with nothing to offer stays hidden.

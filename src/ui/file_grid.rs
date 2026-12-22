@@ -69,7 +69,7 @@ pub fn factory(size: i32, ctx: ItemCtx, thumbs: Thumbnailer) -> gtk::SignalListI
         if let Some(icon) = crate::core::filesystem::file_icon(&info) {
             img.set_from_gicon(&icon);
         }
-        let full = ctx2.dir.borrow().join(info.name());
+        let full = crate::core::filesystem::entry_path(&info, &ctx2.dir.borrow());
         if let Some(src) = thumbnail::source_for(&info, &full) {
             let mtime = info.modification_date_time().map(|d| d.to_unix() as u64).unwrap_or(0);
             let (wi, wo) = (item.downgrade(), item.downgrade());
@@ -98,14 +98,14 @@ pub fn factory(size: i32, ctx: ItemCtx, thumbs: Thumbnailer) -> gtk::SignalListI
 
 impl FileGrid {
     pub fn new(
-        selection: &gtk::MultiSelection,
+        selection: &impl IsA<gtk::SelectionModel>,
         ctx: &ItemCtx,
         thumbs: Thumbnailer,
         on_open: impl Fn(&gio::FileInfo) + 'static,
     ) -> Self {
         let size = 96;
         let view = gtk::GridView::new(Some(selection.clone()), Some(factory(size, ctx.clone(), thumbs.clone())));
-        view.set_enable_rubberband(true);
+        view.set_enable_rubberband(selection.is::<gtk::MultiSelection>());
         view.add_css_class("fm-grid");
         view.set_max_columns(32);
         view.connect_activate(move |v, pos| {
@@ -122,6 +122,12 @@ impl FileGrid {
 
     pub fn scroll_to(&self, pos: u32) {
         self.view.scroll_to(pos, gtk::ListScrollFlags::NONE, None);
+    }
+
+    /// Put keyboard focus on the item at `pos`.
+    pub fn focus(&self, pos: u32) {
+        self.view.scroll_to(pos, gtk::ListScrollFlags::FOCUS, None);
+        self.view.grab_focus();
     }
 
     pub fn icon_size(&self) -> i32 {

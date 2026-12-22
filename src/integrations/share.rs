@@ -1,12 +1,15 @@
 //! Where files can be sent, found from what this computer has when the menu
-//! opens: phones reachable through KDE Connect, Bluetooth, LocalSend,
-//! Telegram and the default mail app. Nothing is listed that is not installed.
+//! opens: phones reachable through KDE Connect, Zorin Connect or GSConnect,
+//! Bluetooth, LocalSend, Telegram and the default mail app. Nothing is listed
+//! that is not installed.
 
 use std::{
+    collections::HashMap,
     path::{Path, PathBuf},
     sync::{
         Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::Duration,
 };
@@ -34,6 +37,8 @@ pub enum Send {
     Spawn(Vec<String>),
     /// Run a program and wait: the result is worth a message.
     Wait { argv: Vec<String>, done: String },
+    /// Hand the files to a phone through Zorin Connect or GSConnect.
+    Phone { service: &'static ShellConnect, object: String, name: String },
     /// Open an app with the files, as its launcher entry describes.
     Launch(gio::AppInfo),
 }
@@ -48,9 +53,47 @@ const LAUNCH_APPS: &[(&str, &str, &[&str])] = &[(
 const TELEGRAM: &[&str] = &["Telegram", "telegram-desktop"];
 const BLUETOOTH: &[&str] = &["blueman-sendto", "bluetooth-sendto"];
 
-/// Phones KDE Connect can reach now: (id, name). Updated in the background.
-static DEVICES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+/// KDE Connect for GNOME Shell. Zorin Connect is GSConnect under another
+/// name, so both answer the same D-Bus calls.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ShellConnect {
+    pub label: &'static str,
+    key: &'static str,
+    bus_name: &'static str,
+    path: &'static str,
+    device_iface: &'static str,
+}
+
+const SHELL_CONNECT: &[ShellConnect] = &[
+    ShellConnect {
+        label: "Zorin Connect",
+        key: "zorinconnect:",
+        bus_name: "org.gnome.Shell.Extensions.ZorinConnect",
+        path: "/org/gnome/Shell/Extensions/ZorinConnect",
+        device_iface: "org.gnome.Shell.Extensions.ZorinConnect.Device",
+    },
+    ShellConnect {
+        label: "GSConnect",
+        key: "gsconnect:",
+        bus_name: "org.gnome.Shell.Extensions.GSConnect",
+        path: "/org/gnome/Shell/Extensions/GSConnect",
+        device_iface: "org.gnome.Shell.Extensions.GSConnect.Device",
+    },
+];
+
+/// What was found last: the services running here, and the phones in reach
+/// as (menu key, name).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Phones {
+    services: Vec<&'static str>,
+    list: Vec<(String, String)>,
+}
+
+static PHONES: Mutex<Phones> = Mutex::new(Phones { services: Vec::new(), list: Vec::new() });
 static REFRESHING: AtomicBool = AtomicBool::new(false);
+/// How long opening the menu may wait for the phones. They normally answer in
+/// about 10 ms; a service that is still starting shows up the next time.
+const MENU_WAIT: Duration = Duration::from_millis(250);
 
 fn program(names: &[&str]) -> Option<PathBuf> {
     names.iter().find_map(glib::find_program_in_path)
@@ -61,38 +104,129 @@ pub fn parse_devices(text: &str) -> Vec<(String, String)> {
     text.lines()
         .filter_map(|l| {
             let (id, name) = l.trim().split_once(' ')?;
-            // Device ids are long (32 hex digits, or a UUID with underscores), so a
-            // summary such as "0 devices found" is not taken for one.
-            let ok = id.len() >= 8 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            // Device ids are long (32 hex digits, or a UUID with dashes or
+            // underscores), so a summary such as "0 devices found" is not taken for one.
+            let ok = id.len() >= 8 && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
             ok.then(|| (id.to_string(), name.trim().to_string()))
         })
         .collect()
 }
 
-/// Ask KDE Connect which phones are reachable, without blocking. The menu
-/// shows the last answer, so a phone that just came in range shows up the
-/// next time it opens.
-pub fn refresh_devices() {
-    let Some(cli) = program(&["kdeconnect-cli"]) else { return };
-    if REFRESHING.swap(true, Ordering::AcqRel) {
-        return;
+/// Phones KDE Connect can reach. When there are none it is asked to look
+/// again: after sleep, or on another network, it can miss a phone for good.
+fn kde_connect_phones(cli: &Path) -> Vec<(String, String)> {
+    let run = |args: &[&str]| {
+        let argv = std::iter::once(cli.to_string_lossy().into_owned()).chain(args.iter().map(|a| a.to_string()));
+        let runner = StdRunner { timeout: Duration::from_secs(5) };
+        runner.run(&CmdSpec::user(argv), &AtomicBool::new(false)).ok().filter(|o| o.success()).map(|o| o.stdout)
+    };
+    let found = parse_devices(&run(&["-a", "--id-name-only"]).unwrap_or_default());
+    if found.is_empty() {
+        run(&["--refresh"]);
     }
+    found.into_iter().map(|(id, name)| (format!("kdeconnect:{id}"), name)).collect()
+}
+
+/// Paired phones that are connected now, from an `ObjectManager` answer.
+fn parse_shell_phones(service: &ShellConnect, reply: &glib::Variant) -> Vec<(String, String)> {
+    type Objects = HashMap<glib::variant::ObjectPath, HashMap<String, HashMap<String, glib::Variant>>>;
+    let Some((objects,)) = reply.get::<(Objects,)>() else { return vec![] };
+    let mut out: Vec<_> = objects
+        .into_iter()
+        .filter_map(|(path, ifaces)| {
+            let d = ifaces.get(service.device_iface)?;
+            let on = |k: &str| d.get(k).and_then(|v| v.get::<bool>()).unwrap_or(false);
+            let name = d.get("Name")?.get::<String>()?;
+            (on("Connected") && on("Paired")).then(|| (format!("{}{}", service.key, path.as_str()), name))
+        })
+        .collect();
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out
+}
+
+/// The phones of one GNOME Shell service; `None` when it is not running.
+fn shell_phones(bus: &gio::DBusConnection, service: &ShellConnect) -> Option<Vec<(String, String)>> {
+    let reply = bus
+        .call_sync(
+            Some(service.bus_name),
+            service.path,
+            "org.freedesktop.DBus.ObjectManager",
+            "GetManagedObjects",
+            None,
+            None,
+            // The shell extension starts its service; Luma only asks a running one.
+            gio::DBusCallFlags::NO_AUTO_START,
+            1000,
+            gio::Cancellable::NONE,
+        )
+        .ok()?;
+    Some(parse_shell_phones(service, &reply))
+}
+
+/// Look for phones in the background. The answer goes to [`PHONES`], and
+/// through the returned channel to a caller that wants to wait for it. `None`
+/// when a look is already under way.
+fn look_for_phones() -> Option<mpsc::Receiver<()>> {
+    if REFRESHING.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new().name("fm-share-devices".into()).spawn(move || {
-        let cmd = CmdSpec::user([cli.to_string_lossy().into_owned(), "-a".into(), "--id-name-only".into()]);
-        let out = StdRunner { timeout: Duration::from_secs(5) }.run(&cmd, &AtomicBool::new(false));
-        let devices = out.ok().filter(|o| o.success()).map(|o| parse_devices(&o.stdout)).unwrap_or_default();
-        if let Ok(mut d) = DEVICES.lock() {
-            *d = devices;
+        let mut found = Phones::default();
+        if let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+            for s in SHELL_CONNECT {
+                if let Some(list) = shell_phones(&bus, s) {
+                    found.services.push(s.label);
+                    found.list.extend(list);
+                }
+            }
+        }
+        if let Some(cli) = program(&["kdeconnect-cli"]) {
+            found.services.push("KDE Connect");
+            found.list.extend(kde_connect_phones(&cli));
+        }
+        if let Ok(mut p) = PHONES.lock() {
+            *p = found;
         }
         REFRESHING.store(false, Ordering::Release);
+        let _ = tx.send(());
     });
     if spawned.is_err() {
         REFRESHING.store(false, Ordering::Release);
+        return None;
     }
+    Some(rx)
 }
 
-fn devices() -> Vec<(String, String)> {
-    DEVICES.lock().map(|d| d.clone()).unwrap_or_default()
+/// Look for phones without waiting, so their service is up and connected by
+/// the time a menu opens.
+pub fn refresh_devices() {
+    look_for_phones();
+}
+
+fn phones() -> Phones {
+    PHONES.lock().map(|p| p.clone()).unwrap_or_default()
+}
+
+/// The phones in reach now. The menu is built once, so showing an earlier
+/// answer listed no phone until the menu had been opened a second time.
+fn phones_now() -> Phones {
+    if let Some(rx) = look_for_phones() {
+        let _ = rx.recv_timeout(MENU_WAIT);
+    }
+    phones()
+}
+
+fn phone_targets(found: Phones) -> Vec<Target> {
+    if found.list.is_empty() && !found.services.is_empty() {
+        return vec![Target {
+            key: String::new(),
+            label: format!("No phone nearby ({})", found.services.join(", ")),
+            section: "Phones",
+            enabled: false,
+        }];
+    }
+    found.list.into_iter().map(|(key, label)| Target { key, label, section: "Phones", enabled: true }).collect()
 }
 
 fn launch_app(ids: &[&str]) -> Option<gio::AppInfo> {
@@ -111,23 +245,8 @@ fn is_mail_client(id: &str) -> bool {
 
 /// Everything files can be sent to right now. Main thread (app lookups).
 pub fn targets() -> Vec<Target> {
-    refresh_devices();
     let t = |key: String, label: String, section| Target { key, label, section, enabled: true };
-    let mut out = vec![];
-    if program(&["kdeconnect-cli"]).is_some() {
-        let phones = devices();
-        if phones.is_empty() {
-            out.push(Target {
-                key: String::new(),
-                label: "No phone nearby (KDE Connect)".into(),
-                section: "Phones",
-                enabled: false,
-            });
-        }
-        for (id, name) in phones {
-            out.push(t(format!("kdeconnect:{id}"), name, "Phones"));
-        }
-    }
+    let mut out = phone_targets(phones_now());
     if program(BLUETOOTH).is_some() {
         out.push(t("bluetooth".into(), "Bluetooth…".into(), "Nearby"));
     }
@@ -155,13 +274,24 @@ fn strings(paths: &[PathBuf]) -> impl Iterator<Item = String> + '_ {
 /// How to send `paths` to the target behind `key`; `None` if it is gone.
 pub fn send(key: &str, paths: &[PathBuf]) -> Option<Send> {
     let path = |names: &[&str]| program(names).map(|p| p.to_string_lossy().into_owned());
+    let phone_name =
+        || phones().list.into_iter().find(|(k, _)| k == key).map(|(_, n)| n).unwrap_or_else(|| "the phone".into());
     if let Some(id) = key.strip_prefix("kdeconnect:") {
-        let name = devices().into_iter().find(|(d, _)| d == id).map(|(_, n)| n).unwrap_or_else(|| "the phone".into());
         let mut argv = vec![path(&["kdeconnect-cli"])?, "-d".into(), id.to_string()];
         for p in strings(paths) {
             argv.extend(["--share".to_string(), p]);
         }
-        return Some(Send::Wait { argv, done: format!("Sent to {name}") });
+        return Some(Send::Wait { argv, done: format!("Sent to {}", phone_name()) });
+    }
+    for service in SHELL_CONNECT {
+        if let Some(object) = key.strip_prefix(service.key) {
+            let ours = object.strip_prefix(service.path).is_some_and(|rest| rest.starts_with('/'));
+            return (ours && glib::Variant::is_object_path(object)).then(|| Send::Phone {
+                service,
+                object: object.to_string(),
+                name: phone_name(),
+            });
+        }
     }
     if let Some((_, _, ids)) = LAUNCH_APPS.iter().find(|(k, _, _)| *k == key) {
         return launch_app(ids).map(Send::Launch);
@@ -180,6 +310,30 @@ pub fn send(key: &str, paths: &[PathBuf]) -> Option<Send> {
         _ => return None,
     };
     Some(Send::Spawn(argv))
+}
+
+/// Ask `service` to send `paths` to its phone at `object`. It takes the files
+/// over and shows the transfer itself, so this returns once they are accepted.
+pub fn send_to_phone(service: &ShellConnect, object: &str, paths: &[PathBuf]) -> Result<(), String> {
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).map_err(|e| e.message().to_string())?;
+    for p in paths {
+        // shareFile(uri, open it on the phone)
+        let file = (gio::File::for_path(p).uri().to_string(), false).to_variant();
+        let args = ("shareFile", vec![file], HashMap::<String, glib::Variant>::new()).to_variant();
+        bus.call_sync(
+            Some(service.bus_name),
+            object,
+            "org.gtk.Actions",
+            "Activate",
+            Some(&args),
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            5000,
+            gio::Cancellable::NONE,
+        )
+        .map_err(|_| format!("{} did not answer", service.label))?;
+    }
+    Ok(())
 }
 
 /// Open `app` with the files.
@@ -203,6 +357,56 @@ mod tests {
             ]
         );
         assert!(parse_devices("0 devices found\n").is_empty());
+        // Ids of other KDE Connect apps are UUIDs with dashes.
+        let d = parse_devices("0f3c9a52-7d1e-4b7a-9c55-1f2e3d4c5b6a Zorin PC\n");
+        assert_eq!(d, [("0f3c9a52-7d1e-4b7a-9c55-1f2e3d4c5b6a".into(), "Zorin PC".into())]);
+    }
+
+    /// A `GetManagedObjects` answer as Zorin Connect sends it.
+    fn zorin_reply() -> glib::Variant {
+        let device = |id: &str, name: &str, connected: bool, paired: bool| {
+            format!(
+                "objectpath '/org/gnome/Shell/Extensions/ZorinConnect/Device/{id}': \
+                 {{'org.gnome.Shell.Extensions.ZorinConnect.Device': {{'Name': <'{name}'>, \
+                 'Connected': <{connected}>, 'Paired': <{paired}>}}}}"
+            )
+        };
+        let text = format!(
+            "({{{}, {}, {}}},)",
+            device("a1", "Pixel", true, true),
+            device("b2", "Asleep", false, true),
+            device("c3", "Stranger", true, false)
+        );
+        glib::Variant::parse(glib::VariantTy::new("(a{oa{sa{sv}}})").ok(), &text).unwrap()
+    }
+
+    #[test]
+    fn shell_phones_are_paired_and_connected() {
+        let zorin = &SHELL_CONNECT[0];
+        assert_eq!(
+            parse_shell_phones(zorin, &zorin_reply()),
+            [("zorinconnect:/org/gnome/Shell/Extensions/ZorinConnect/Device/a1".to_string(), "Pixel".to_string())]
+        );
+        assert!(parse_shell_phones(zorin, &("nonsense",).to_variant()).is_empty());
+    }
+
+    #[test]
+    fn shell_phones_get_files_only_at_their_own_objects() {
+        let files = [PathBuf::from("/tmp/a")];
+        let key = "zorinconnect:/org/gnome/Shell/Extensions/ZorinConnect/Device/a1";
+        assert!(matches!(send(key, &files), Some(Send::Phone { service, .. }) if service.label == "Zorin Connect"));
+        assert!(send("zorinconnect:/org/other", &files).is_none());
+        assert!(send("gsconnect:not a path", &files).is_none());
+    }
+
+    #[test]
+    fn no_phone_is_explained_only_when_a_service_is_there() {
+        assert!(phone_targets(Phones::default()).is_empty());
+        let t = phone_targets(Phones { services: vec!["Zorin Connect"], list: vec![] });
+        assert_eq!((t[0].label.as_str(), t[0].enabled), ("No phone nearby (Zorin Connect)", false));
+        let t =
+            phone_targets(Phones { services: vec!["KDE Connect"], list: vec![("kdeconnect:x".into(), "M35".into())] });
+        assert_eq!((t.len(), t[0].label.as_str(), t[0].enabled), (1, "M35", true));
     }
 
     #[test]

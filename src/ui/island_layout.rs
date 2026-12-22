@@ -125,6 +125,12 @@ struct Fit {
     planned_for: Cell<i32>,
 }
 
+/// `x` kept between `lo` and `hi`. Unlike `f64::clamp` this never panics: when
+/// the island fills the gap exactly, `r - (r - l)` can round to just below `l`.
+fn within(x: f64, lo: f64, hi: f64) -> f64 {
+    x.min(hi).max(lo)
+}
+
 fn spacing(container: &gtk::Widget) -> f64 {
     container.downcast_ref::<gtk::Box>().map(|b| b.spacing() as f64).unwrap_or(6.0)
 }
@@ -258,7 +264,7 @@ impl Fit {
         let centred = (lw - w) / 2.0;
         // Inside the free space whenever it fits (as close to the centre as
         // that allows); only a card wider than any step's space may overlap.
-        let x = if w <= r - l { centred.clamp(l, r - w) } else { centred.clamp(8.0, (lw - w - 8.0).max(8.0)) };
+        let x = if w <= r - l { within(centred, l, r - w) } else { centred.clamp(8.0, (lw - w - 8.0).max(8.0)) };
         self.x.target.set(x);
         self.w.target.set(w);
         if !self.placed.replace(true) {
@@ -395,4 +401,25 @@ pub fn install(
     let f = fit.clone();
     island.set_on_resize(move || f.decide());
     layer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn island_filling_the_gap_survives_rounding() {
+        // Values from a real crash: the upper bound rounds to just below `l`.
+        let (l, r) = (339.00000000000006, 941.0);
+        let w = r - l;
+        assert!(r - w < l);
+        assert_eq!(within(400.0, l, r - w), l);
+    }
+
+    #[test]
+    fn within_keeps_values_in_range() {
+        assert_eq!(within(5.0, 10.0, 20.0), 10.0);
+        assert_eq!(within(15.0, 10.0, 20.0), 15.0);
+        assert_eq!(within(25.0, 10.0, 20.0), 20.0);
+    }
 }

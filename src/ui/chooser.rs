@@ -1,10 +1,11 @@
 //! Luma's Open and Save window: what other apps show when they ask the
 //! desktop portal for a file (see `application::portal`).
 //!
-//! The same sheet model as the main window, cut down to one job: places on
-//! the left, one folder on the sheet, and a footer holding the file name (when
-//! saving), the type filter and the two buttons. Nothing is overwritten
-//! without asking.
+//! The same sheet model as the main window, cut down to one job: places and
+//! drives on the left, one folder on the sheet in any of the four views, and a
+//! footer holding the file name (when saving), the type filter and the two
+//! buttons. The search field looks through the folder and everything below it.
+//! Nothing is overwritten without asking.
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -12,11 +13,34 @@ use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use crate::application::{icons::themed, state::AppState};
-use crate::core::filesystem::{LIST_ATTRS, file_icon, human_size, is_dir, natural_cmp};
-use crate::ui::breadcrumb::Breadcrumb;
+use crate::core::filesystem::{LIST_ATTRS, WalkLimits, file_icon, human_size, is_dir, natural_cmp};
+use crate::core::search::{self, KindFilter, SearchEvent, SearchQuery};
+use crate::services::{
+    mounts::{self, At},
+    thumbnail::Thumbnailer,
+};
+use crate::ui::{
+    breadcrumb::Breadcrumb, column_view::MillerColumns, dialogs, file_grid::FileGrid, gallery_view::GalleryView,
+    interact::ItemCtx, recent::tilde,
+};
+
+/// The main window's views: name, icon and label, in the order of Ctrl+1…4.
+const VIEWS: [(&str, &str, &str); 4] = [
+    ("grid", "luma-view-grid-symbolic", "Icons"),
+    ("list", "luma-view-list-symbolic", "List"),
+    ("column", "luma-view-columns-symbolic", "Columns"),
+    ("gallery", "luma-view-gallery-symbolic", "Gallery"),
+];
+
+/// A search stops here: past this, a longer name is quicker than scrolling.
+const MAX_RESULTS: u32 = 1000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mode {
@@ -58,6 +82,14 @@ enum Place {
     Recent,
 }
 
+/// What a row of the places panel does.
+#[derive(Clone)]
+enum Row {
+    Go(Place),
+    /// A drive that is not mounted yet: mount it, then go there.
+    Mount(At),
+}
+
 struct Chooser {
     window: adw::Window,
     state: Rc<AppState>,
@@ -71,10 +103,30 @@ struct Chooser {
     filter: gtk::CustomFilter,
     selection: gtk::SelectionModel,
     view: gtk::ColumnView,
+    where_col: gtk::ColumnViewColumn,
+    grid: FileGrid,
+    gallery: Rc<GalleryView>,
+    columns: Rc<MillerColumns>,
+    views: gtk::Stack,
+    view_btns: Vec<gtk::ToggleButton>,
+    /// The view the user chose; see `shown_view` for the one on screen.
+    layout: RefCell<String>,
+    /// Folder being shown, for the views' thumbnails and previews.
+    dir: Rc<RefCell<PathBuf>>,
+    /// Columns only: the folder of the last column used, and what is selected in it.
+    column_at: RefCell<(PathBuf, Option<gio::FileInfo>)>,
+    /// Files found by the search, shown in place of the folder.
+    results: gio::ListStore,
+    searching: Cell<bool>,
+    /// Cancels the search under way; `None` when it is done.
+    search_run: RefCell<Option<Arc<AtomicBool>>>,
+    truncated: Cell<bool>,
+    status: gtk::Label,
+    volumes: gio::VolumeMonitor,
     crumbs: Breadcrumb,
     title: gtk::Label,
     places: gtk::ListBox,
-    place_paths: RefCell<Vec<Place>>,
+    rows: RefCell<Vec<Row>>,
     location: gtk::Entry,
     path_stack: gtk::Stack,
     search: gtk::SearchEntry,
@@ -94,6 +146,27 @@ fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
 
 fn path_of(info: &gio::FileInfo) -> Option<PathBuf> {
     file_of(info).and_then(|f| f.path())
+}
+
+/// The folder a search result is in, seen from where the search began.
+fn found_in(root: &Path, file: &Path) -> String {
+    let parent = file.parent().unwrap_or(root);
+    match parent.strip_prefix(root) {
+        Ok(rest) if !rest.as_os_str().is_empty() => rest.to_string_lossy().into_owned(),
+        _ => tilde(parent),
+    }
+}
+
+/// The line under the results.
+fn results_text(found: u32, busy: bool, truncated: bool) -> String {
+    match found {
+        _ if truncated => format!("First {found} results · type more to narrow"),
+        0 if busy => "Searching…".into(),
+        0 => String::new(),
+        n if busy => format!("{n} found so far…"),
+        1 => "1 result".into(),
+        n => format!("{n} results"),
+    }
 }
 
 /// GTK's own filter type does the glob and MIME matching.
@@ -160,6 +233,7 @@ fn text_column(title: &str, width: i32, text: impl Fn(&gio::FileInfo) -> String 
     f.connect_setup(|_, o| {
         let l = gtk::Label::new(None);
         l.set_xalign(0.0);
+        l.set_ellipsize(gtk::pango::EllipsizeMode::End);
         l.add_css_class("fm-chooser-meta");
         o.downcast_ref::<gtk::ListItem>().unwrap().set_child(Some(&l));
     });
@@ -183,11 +257,11 @@ pub fn open(
     req: Request,
     done: impl FnOnce(Answer) + 'static,
 ) -> gtk::Window {
-    let window = adw::Window::builder().application(app).default_width(920).default_height(600).build();
+    let window = adw::Window::builder().application(app).default_width(960).default_height(660).build();
     window.add_css_class("fm-window");
     window.add_css_class("fm-chooser");
     window.set_title(Some(&req.title));
-    window.set_width_request(360);
+    window.set_width_request(480);
     window.set_height_request(320);
 
     // ---- header ----------------------------------------------------------
@@ -206,12 +280,24 @@ pub fn open(
     for b in &nav {
         nav_box.append(b);
     }
+    let view_box = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    view_box.add_css_class("fm-seg");
+    let mut view_btns: Vec<gtk::ToggleButton> = Vec::new();
+    for (_, icon, tip) in VIEWS {
+        let b = gtk::ToggleButton::new();
+        b.set_icon_name(themed(icon));
+        b.set_tooltip_text(Some(tip));
+        b.set_group(view_btns.first());
+        view_box.append(&b);
+        view_btns.push(b);
+    }
     let title = gtk::Label::new(Some(&req.title));
     title.add_css_class("fm-chooser-title");
     title.set_ellipsize(gtk::pango::EllipsizeMode::End);
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Filter"));
-    search.set_width_chars(14);
+    search.set_placeholder_text(Some("Search"));
+    search.set_tooltip_text(Some("Search this folder and the folders in it (Ctrl+F)"));
+    search.set_width_chars(16);
     let new_folder = gtk::MenuButton::new();
     new_folder.set_icon_name(themed("luma-plus-symbolic"));
     new_folder.set_tooltip_text(Some("New folder"));
@@ -219,6 +305,7 @@ pub fn open(
     header.add_css_class("fm-header");
     header.set_title_widget(Some(&title));
     header.pack_start(&nav_box);
+    header.pack_start(&view_box);
     header.pack_end(&search);
     header.pack_end(&new_folder);
 
@@ -295,7 +382,16 @@ pub fn open(
     size_col.set_sorter(Some(&sorter(|a, b| a.size().cmp(&b.size()))));
     let mod_col = text_column("Modified", 120, modified);
     mod_col.set_sorter(Some(&sorter(|a, b| a.modification_date_time().cmp(&b.modification_date_time()))));
-    for c in [&name_col, &size_col, &mod_col] {
+    // Search results come from many folders.
+    let cell = me_cell.clone();
+    let where_col = text_column("Folder", 200, move |i| {
+        let (Some(c), Some(p)) = (cell.borrow().upgrade(), path_of(i)) else { return String::new() };
+        let root = c.dir.borrow().clone();
+        found_in(&root, &p)
+    });
+    where_col.set_sorter(Some(&sorter(|a, b| path_of(a).cmp(&path_of(b)))));
+    where_col.set_visible(false);
+    for c in [&name_col, &where_col, &size_col, &mod_col] {
         view.append_column(c);
     }
     // Folders first whichever column sorts.
@@ -324,13 +420,46 @@ pub fn open(
     let scroller = gtk::ScrolledWindow::new();
     scroller.set_child(Some(&view));
     scroller.set_vexpand(true);
+
+    // The other views show the same model and share its selection.
+    let dir: Rc<RefCell<PathBuf>> = Rc::default();
+    let ctx = ItemCtx::passive(dir.clone());
+    let thumbs = Thumbnailer::default();
+    let cell = me_cell.clone();
+    let grid = FileGrid::new(&selection, &ctx, thumbs.clone(), move |info| {
+        if let Some(c) = cell.borrow().upgrade() {
+            c.activate(info);
+        }
+    });
+    let gallery = GalleryView::new(&selection, &ctx, thumbs);
+    let cell = me_cell.clone();
+    let columns = MillerColumns::new(move |_| {
+        if let Some(c) = cell.borrow().upgrade() {
+            c.accept();
+        }
+    });
+    let cell = me_cell.clone();
+    columns.set_filter(move |i| cell.borrow().upgrade().is_none_or(|c| c.wanted_type(i)));
+    let views = gtk::Stack::new();
+    views.set_transition_type(gtk::StackTransitionType::Crossfade);
+    views.set_transition_duration(160);
+    // Only the visible view counts toward the minimum size (the gallery is tall).
+    views.set_hhomogeneous(false);
+    views.set_vhomogeneous(false);
+    views.add_named(&grid.widget, Some("grid"));
+    views.add_named(&scroller, Some("list"));
+    views.add_named(&columns.widget, Some("column"));
+    views.add_named(&gallery.widget, Some("gallery"));
+
     let empty = adw::StatusPage::new();
     empty.set_icon_name(Some(themed("luma-folder-symbolic")));
     empty.add_css_class("compact");
     let list_stack = gtk::Stack::new();
     list_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
     list_stack.set_transition_duration(160);
-    list_stack.add_named(&scroller, Some("list"));
+    list_stack.set_vhomogeneous(false);
+    list_stack.set_hhomogeneous(false);
+    list_stack.add_named(&views, Some("list"));
     list_stack.add_named(&empty, Some("empty"));
 
     // Path: breadcrumbs, or a typed location (Ctrl+L).
@@ -374,14 +503,18 @@ pub fn open(
     accept.add_css_class("suggested-action");
     let footer = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     footer.add_css_class("fm-chooser-bar");
+    // How a search is going, or where the selected result is.
+    let status = gtk::Label::new(None);
+    status.add_css_class("fm-chooser-meta");
+    status.set_xalign(0.0);
+    status.set_hexpand(true);
+    status.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
     let saving = matches!(req.mode, Mode::Save { .. });
     if saving {
         footer.append(&name_label);
         footer.append(&name);
     } else {
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        footer.append(&spacer);
+        footer.append(&status);
     }
     footer.append(&types);
     footer.append(&cancel);
@@ -407,11 +540,15 @@ pub fn open(
     tv.set_content(Some(&body));
     window.set_content(Some(&tv));
 
-    // Narrow: the places panel steps aside.
-    let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 620sp").expect("breakpoint"));
+    // Narrow: the places panel steps aside, and the header keeps the views and the
+    // search. The path bar and Alt+arrows still move between folders.
+    let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").expect("breakpoint"));
     bp.add_setter(&side, "visible", Some(&false.to_value()));
     bp.add_setter(&size_col, "visible", Some(&false.to_value()));
-    bp.add_setter(&search, "visible", Some(&false.to_value()));
+    bp.add_setter(&title, "visible", Some(&false.to_value()));
+    bp.add_setter(&nav_box, "visible", Some(&false.to_value()));
+    bp.add_setter(&header, "decoration-layout", Some(&":close".to_value()));
+    bp.add_setter(&search, "width-chars", Some(&8.to_value()));
     window.add_breakpoint(bp);
     // Without the panel, the sheet takes even margins.
     let b2 = body.clone();
@@ -420,6 +557,12 @@ pub fn open(
     });
 
     let show_hidden = *state.prefs.show_hidden.borrow();
+    // The view used here last, else the main window's default.
+    let layout = state
+        .db
+        .window_state("chooser_view")
+        .filter(|v| VIEWS.iter().any(|(n, _, _)| n == v))
+        .unwrap_or_else(|| state.prefs.view());
     let this = Rc::new(Chooser {
         window: window.clone(),
         state,
@@ -433,10 +576,25 @@ pub fn open(
         filter,
         selection,
         view,
+        where_col,
+        grid,
+        gallery,
+        columns,
+        views,
+        view_btns,
+        layout: RefCell::new(layout),
+        dir,
+        column_at: RefCell::default(),
+        results: gio::ListStore::new::<gio::FileInfo>(),
+        searching: Cell::new(false),
+        search_run: RefCell::default(),
+        truncated: Cell::new(false),
+        status,
+        volumes: gio::VolumeMonitor::get(),
         crumbs,
         title,
         places,
-        place_paths: RefCell::default(),
+        rows: RefCell::default(),
         location,
         path_stack,
         search,
@@ -450,6 +608,10 @@ pub fn open(
         done: RefCell::new(Some(Box::new(done))),
     });
     *me_cell.borrow_mut() = Rc::downgrade(&this);
+    this.columns.set_show_hidden(show_hidden);
+    if let Some(i) = VIEWS.iter().position(|(n, _, _)| *n == *this.layout.borrow()) {
+        this.view_btns[i].set_active(true);
+    }
     this.wire(&cancel, &new_folder);
     this.fill_places();
 
@@ -471,16 +633,30 @@ pub fn open(
         this.name.select_region(0, stem as i32);
     } else {
         this.search.set_key_capture_widget(Some(&this.window));
-        this.view.grab_focus();
+        this.focus_view();
     }
     this.update();
     // Handlers only hold weak references: the window keeps the chooser alive.
     let keep = RefCell::new(Some(this.clone()));
-    window.connect_destroy(move |_| drop(keep.borrow_mut().take()));
+    window.connect_destroy(move |_| {
+        if let Some(c) = keep.borrow_mut().take() {
+            c.stop_search();
+            c.columns.clear();
+        }
+    });
     // Enter anywhere that does not take it itself means Open (or Save).
     window.set_default_widget(Some(&this.accept));
     window.present();
-    // Development aid: `FM_CHOOSER_ACCEPT=1` presses the primary button.
+    // Development aids: `FM_CHOOSER_VIEW=grid` picks a view, `FM_CHOOSER_SEARCH=text`
+    // searches, and `FM_CHOOSER_ACCEPT=1` presses the primary button.
+    #[cfg(debug_assertions)]
+    if let Some(i) = std::env::var("FM_CHOOSER_VIEW").ok().and_then(|v| VIEWS.iter().position(|(n, _, _)| *n == v)) {
+        this.view_btns[i].set_active(true);
+    }
+    #[cfg(debug_assertions)]
+    if let Ok(q) = std::env::var("FM_CHOOSER_SEARCH") {
+        this.search.set_text(&q);
+    }
     #[cfg(debug_assertions)]
     if std::env::var("FM_CHOOSER_ACCEPT").is_ok() {
         let c = this.clone();
@@ -494,15 +670,79 @@ impl Chooser {
         let w = Rc::downgrade(self);
         let me = move || w.upgrade();
 
-        let f = self.filter.clone();
-        let refilter = Rc::new(move || f.changed(gtk::FilterChange::Different));
-        let r = refilter.clone();
-        self.search.connect_search_changed(move |_| r());
-        let (m, r) = (me.clone(), refilter.clone());
-        self.types.connect_selected_notify(move |_| {
-            r();
+        let m = me.clone();
+        self.search.connect_search_changed(move |_| {
             if let Some(c) = m() {
+                c.on_search();
+            }
+        });
+        // Enter in the search field moves on to the results.
+        let m = me.clone();
+        self.search.connect_activate(move |_| {
+            if let Some(c) = m() {
+                c.focus_view();
+            }
+        });
+        let m = me.clone();
+        self.types.connect_selected_notify(move |_| {
+            if let Some(c) = m() {
+                c.refilter();
                 c.retype_name();
+            }
+        });
+        for (b, (name, _, _)) in self.view_btns.iter().zip(VIEWS) {
+            let m = me.clone();
+            b.connect_toggled(move |b| {
+                if let (true, Some(c)) = (b.is_active(), m()) {
+                    c.set_view(name);
+                }
+            });
+        }
+        let m = me.clone();
+        self.gallery.connect_activate(move |pos| {
+            if let Some(c) = m()
+                && let Some(info) = c.selection.item(pos).and_downcast::<gio::FileInfo>()
+            {
+                c.activate(&info);
+            }
+        });
+        let m = me.clone();
+        self.columns.set_on_select(move |dir, info| {
+            let Some(c) = m() else { return };
+            if let Some(i) = &info {
+                i.set_attribute_object("standard::file", &gio::File::for_path(dir.join(i.name())));
+            }
+            *c.column_at.borrow_mut() = (dir.to_path_buf(), info);
+            c.on_selection();
+        });
+
+        // Drives that come and go.
+        let changed = || {
+            let me = me.clone();
+            move || {
+                // Once the monitor has settled: a mount and its volume change together.
+                let me = me.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(c) = me() {
+                        c.fill_places();
+                        c.mark_place();
+                    }
+                });
+            }
+        };
+        let vm = &self.volumes;
+        let (a, b, c, d) = (changed(), changed(), changed(), changed());
+        let ids = [
+            vm.connect_mount_added(move |_, _| a()),
+            vm.connect_mount_removed(move |_, _| b()),
+            vm.connect_volume_added(move |_, _| c()),
+            vm.connect_volume_removed(move |_, _| d()),
+        ];
+        // The monitor outlives this window.
+        let (vm, ids) = (vm.clone(), RefCell::new(Some(ids)));
+        self.window.connect_destroy(move |_| {
+            for id in ids.take().into_iter().flatten() {
+                vm.disconnect(id);
             }
         });
 
@@ -517,6 +757,7 @@ impl Chooser {
         self.dir_list.connect_loading_notify(move |_| {
             if let Some(c) = m() {
                 c.update_empty();
+                c.fill_gallery();
             }
         });
 
@@ -560,9 +801,11 @@ impl Chooser {
         let m = me.clone();
         self.places.connect_row_activated(move |_, row| {
             let Some(c) = m() else { return };
-            let p = c.place_paths.borrow().get(row.index() as usize).cloned();
-            if let Some(p) = p {
-                c.go(p, true);
+            let r = c.rows.borrow().get(row.index() as usize).cloned();
+            match r {
+                Some(Row::Go(p)) => c.go(p, true),
+                Some(Row::Mount(at)) => c.mount(at),
+                None => {}
             }
         });
 
@@ -586,7 +829,7 @@ impl Chooser {
             if p.is_dir() {
                 c.go(Place::Folder(p), true);
                 c.path_stack.set_visible_child_name("crumbs");
-                c.view.grab_focus();
+                c.focus_view();
             } else if p.is_file()
                 && let Some(dir) = p.parent().map(Path::to_path_buf)
             {
@@ -682,7 +925,7 @@ impl Chooser {
             let (m, entry, note, pop) = (me.clone(), entry.clone(), note.clone(), pop.clone());
             Rc::new(move || {
                 let Some(c) = m() else { return };
-                let Place::Folder(dir) = c.place.borrow().clone() else { return };
+                let Some(dir) = c.folder() else { return };
                 let n = entry.text().to_string();
                 if let Err(e) = valid_name(&n) {
                     note.set_text(e);
@@ -713,8 +956,9 @@ impl Chooser {
         entry.connect_activate(move |_| mk());
         create.connect_clicked(move |_| make());
 
-        // Keys: Esc cancels, Ctrl+L types a location, Ctrl+H shows hidden files,
-        // Alt+arrows move through history.
+        // Keys: Esc leaves the search, then cancels; Ctrl+F searches, Ctrl+L types a
+        // location, Ctrl+H shows hidden files, Ctrl+1…4 change the view, Alt+arrows
+        // move through history.
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let m = me.clone();
@@ -727,11 +971,24 @@ impl Chooser {
                 Key::Escape if c.path_stack.visible_child_name().as_deref() == Some("entry") => {
                     c.path_stack.set_visible_child_name("crumbs");
                 }
+                Key::Escape if !c.search.text().is_empty() => {
+                    c.search.set_text("");
+                    c.focus_view();
+                }
                 Key::Escape => c.finish(Answer::Cancelled),
+                Key::f | Key::F if ctrl => {
+                    c.search.grab_focus();
+                }
+                Key::Down if c.search_has_focus() => c.focus_view(),
+                Key::_1 if ctrl => c.view_btns[0].set_active(true),
+                Key::_2 if ctrl => c.view_btns[1].set_active(true),
+                Key::_3 if ctrl => c.view_btns[2].set_active(true),
+                Key::_4 if ctrl => c.view_btns[3].set_active(true),
                 Key::l | Key::L if ctrl => c.edit_location(),
                 Key::h | Key::H if ctrl => {
                     c.show_hidden.set(!c.show_hidden.get());
-                    c.filter.changed(gtk::FilterChange::Different);
+                    c.columns.set_show_hidden(c.show_hidden.get());
+                    c.refilter();
                 }
                 Key::Left if alt => c.step(true),
                 Key::Right if alt => c.step(false),
@@ -747,10 +1004,16 @@ impl Chooser {
         if !self.show_hidden.get() && (i.is_hidden() || i.is_backup()) {
             return false;
         }
-        let q = self.search.text().to_lowercase();
-        if !q.is_empty() && !i.display_name().to_lowercase().contains(&q) {
+        // Recent is only filtered; search results already match.
+        let q = self.search.text().trim().to_lowercase();
+        if !self.searching.get() && !q.is_empty() && !i.display_name().to_lowercase().contains(&q) {
             return false;
         }
+        self.wanted_type(i)
+    }
+
+    /// Whether this kind of file is one the app asked for.
+    fn wanted_type(&self, i: &gio::FileInfo) -> bool {
         if is_dir(i) {
             return true;
         }
@@ -763,6 +1026,207 @@ impl Chooser {
             None => true,
         }
     }
+
+    /// The type or the hidden files setting changed.
+    fn refilter(self: &Rc<Self>) {
+        self.filter.changed(gtk::FilterChange::Different);
+        if self.searching.get() {
+            // The search left out what was not wanted then.
+            self.on_search();
+        } else if self.shown_view() == "column" {
+            self.show_columns();
+        }
+    }
+
+    // ---- views -------------------------------------------------------------
+
+    /// The view on screen. Columns follow one folder downward, so results and
+    /// recent files, which come from many, are listed instead.
+    fn shown_view(&self) -> String {
+        let v = self.layout.borrow().clone();
+        let scattered = self.searching.get() || *self.place.borrow() == Place::Recent;
+        if v == "column" && scattered { "list".into() } else { v }
+    }
+
+    fn set_view(self: &Rc<Self>, name: &str) {
+        // Leaving the columns: stay in the folder they led to.
+        let deep = (self.shown_view() == "column" && name != "column").then(|| self.folder()).flatten();
+        *self.layout.borrow_mut() = name.to_string();
+        let _ = self.state.db.set_window_state("chooser_view", name);
+        match deep {
+            Some(d) if Place::Folder(d.clone()) != *self.place.borrow() => self.go(Place::Folder(d), true),
+            _ => {
+                self.selection.unselect_all();
+                self.sync_view();
+            }
+        }
+        self.focus_view();
+    }
+
+    /// Bring the view on screen in line with the layout, the place and the search.
+    fn sync_view(self: &Rc<Self>) {
+        let v = self.shown_view();
+        if v == "column" {
+            self.show_columns();
+        }
+        self.where_col.set_visible(self.searching.get());
+        self.views.set_visible_child_name(&v);
+        self.fill_gallery();
+        self.update();
+        self.update_empty();
+    }
+
+    fn show_columns(&self) {
+        let dir = self.dir.borrow().clone();
+        *self.column_at.borrow_mut() = (dir.clone(), None);
+        self.columns.set_root(dir);
+        self.update();
+    }
+
+    /// The gallery shows its first file at once. Not when saving or picking a
+    /// folder: there a selection changes the file name or the folder.
+    fn fill_gallery(&self) {
+        let opening = matches!(self.req.mode, Mode::Open { directory: false, .. });
+        let loading = !self.searching.get() && self.dir_list.is_loading();
+        if opening
+            && !loading
+            && self.shown_view() == "gallery"
+            && self.selection.n_items() > 0
+            && self.selection.selection().is_empty()
+        {
+            self.selection.select_item(0, true);
+            if !self.search_has_focus() {
+                self.gallery.focus(0);
+            }
+        }
+    }
+
+    /// Keyboard focus to the files.
+    fn focus_view(&self) {
+        let any = self.selection.n_items() > 0;
+        match self.shown_view().as_str() {
+            "column" => self.columns.focus(),
+            "grid" if any => self.grid.focus(0),
+            "gallery" if any => self.gallery.focus(0),
+            "list" if any => {
+                self.view.grab_focus();
+                self.view.scroll_to(0, None, gtk::ListScrollFlags::FOCUS, None);
+            }
+            "grid" => {
+                self.grid.widget.child_focus(gtk::DirectionType::TabForward);
+            }
+            _ => {
+                self.view.grab_focus();
+            }
+        }
+    }
+
+    // ---- search ------------------------------------------------------------
+
+    fn search_has_focus(&self) -> bool {
+        gtk::prelude::GtkWindowExt::focus(&self.window).is_some_and(|f| f.is_ancestor(&self.search))
+    }
+
+    fn stop_search(&self) {
+        if let Some(c) = self.search_run.take() {
+            c.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The search text changed: look through the folder and those below it, or
+    /// go back to the folder when the field is empty.
+    fn on_search(self: &Rc<Self>) {
+        self.stop_search();
+        self.truncated.set(false);
+        let q = self.search.text().trim().to_string();
+        let place = self.place.borrow().clone();
+        match place {
+            Place::Folder(root) if !q.is_empty() => {
+                self.results.remove_all();
+                self.selection.unselect_all();
+                self.searching.set(true);
+                self.filter_model.set_model(Some(&self.results));
+                self.start_search(root, q);
+            }
+            Place::Folder(_) => {
+                // Going to another folder already left the search.
+                if !self.searching.replace(false) {
+                    return;
+                }
+                self.selection.unselect_all();
+                self.filter_model.set_model(Some(&self.dir_list));
+                self.results.remove_all();
+            }
+            Place::Recent => self.filter.changed(gtk::FilterChange::Different),
+        }
+        self.sync_view();
+    }
+
+    fn start_search(self: &Rc<Self>, root: PathBuf, name: String) {
+        let folders = matches!(self.req.mode, Mode::Open { directory: true, .. } | Mode::SaveMany { .. });
+        let (cancel, rx) = search::spawn(SearchQuery {
+            root,
+            name,
+            kind: if folders { KindFilter::Folders } else { KindFilter::Any },
+            recursive: true,
+            hidden: self.show_hidden.get(),
+            // As in the main window's search, remote folders are left out.
+            limits: WalkLimits { skip: crate::integrations::network::remote_trees(), same_fs: false },
+            ..Default::default()
+        });
+        *self.search_run.borrow_mut() = Some(cancel.clone());
+        let me = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(ev) = rx.recv().await {
+                let mut batch: Vec<gio::FileInfo> = Vec::new();
+                let mut done = false;
+                match ev {
+                    SearchEvent::Hits(hits) => {
+                        for h in hits {
+                            if cancel.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            let f = gio::File::for_path(&h.path);
+                            let q =
+                                f.query_info_future(LIST_ATTRS, gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT);
+                            if let Ok(info) = q.await {
+                                info.set_attribute_object("standard::file", &f);
+                                batch.push(info);
+                            }
+                        }
+                    }
+                    SearchEvent::Done { truncated, .. } => {
+                        done = true;
+                        if let Some(c) = me.upgrade().filter(|_| !cancel.load(Ordering::Relaxed)) {
+                            c.truncated.set(truncated);
+                        }
+                    }
+                }
+                // A newer search, or none, may have taken over meanwhile.
+                let Some(c) = me.upgrade().filter(|_| !cancel.load(Ordering::Relaxed)) else { return };
+                batch.retain(|i| c.wanted_type(i));
+                let room = MAX_RESULTS.saturating_sub(c.results.n_items()) as usize;
+                if batch.len() > room {
+                    batch.truncate(room);
+                    c.truncated.set(true);
+                    cancel.store(true, Ordering::Relaxed);
+                    done = true;
+                }
+                if done {
+                    c.search_run.take();
+                }
+                c.results.extend_from_slice(&batch);
+                c.fill_gallery();
+                c.update();
+                c.update_empty();
+                if done {
+                    return;
+                }
+            }
+        });
+    }
+
+    // ---- places ------------------------------------------------------------
 
     fn current_filter(&self) -> Option<Filter> {
         if self.req.filters.is_empty() {
@@ -788,10 +1252,7 @@ impl Chooser {
     }
 
     fn edit_location(&self) {
-        let cur = match &*self.place.borrow() {
-            Place::Folder(p) => p.to_string_lossy().into_owned(),
-            Place::Recent => String::new(),
-        };
+        let cur = self.folder().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         self.location.set_text(&if cur.ends_with('/') { cur } else { format!("{cur}/") });
         self.path_stack.set_visible_child_name("entry");
         self.location.grab_focus();
@@ -800,9 +1261,11 @@ impl Chooser {
 
     fn fill_places(self: &Rc<Self>) {
         use glib::UserDirectory as U;
-        let mut rows: Vec<(&str, &'static str, String, Place)> = Vec::new();
-        rows.push(("", "luma-history-symbolic", "Recent".into(), Place::Recent));
-        rows.push(("", "luma-home-symbolic", "Home".into(), Place::Folder(glib::home_dir())));
+        self.places.remove_all();
+        let folder = |p: PathBuf| Row::Go(Place::Folder(p));
+        let mut rows: Vec<(&str, &'static str, String, Row)> = Vec::new();
+        rows.push(("", "luma-history-symbolic", "Recent".into(), Row::Go(Place::Recent)));
+        rows.push(("", "luma-home-symbolic", "Home".into(), folder(glib::home_dir())));
         for (d, icon, label) in [
             (U::Desktop, "luma-desktop-symbolic", "Desktop"),
             (U::Documents, "luma-documents-symbolic", "Documents"),
@@ -812,26 +1275,31 @@ impl Chooser {
             (U::Videos, "luma-videos-symbolic", "Videos"),
         ] {
             if let Some(p) = glib::user_special_dir(d).filter(|p| *p != glib::home_dir()) {
-                rows.push(("", icon, label.into(), Place::Folder(p)));
+                rows.push(("", icon, label.into(), folder(p)));
             }
         }
         for b in self.state.db.bookmarks().unwrap_or_default() {
             if crate::ui::sidebar::builtin_favorite(&b.path) {
                 continue;
             }
-            rows.push(("Favorites", "luma-folder-symbolic", b.name.clone(), Place::Folder(b.path.clone())));
+            rows.push(("Favorites", "luma-folder-symbolic", b.name.clone(), folder(b.path.clone())));
         }
-        rows.push(("Devices", "luma-drive-symbolic", "Computer".into(), Place::Folder(PathBuf::from("/"))));
-        for m in gio::VolumeMonitor::get().mounts() {
-            if m.is_shadowed() {
-                continue;
-            }
-            if let Some(p) = m.root().path() {
-                let icon = if m.can_eject() { "luma-removable-symbolic" } else { "luma-drive-symbolic" };
-                rows.push(("Devices", icon, m.name().to_string(), Place::Folder(p)));
+        rows.push(("Devices", "luma-drive-symbolic", "Computer".into(), folder(PathBuf::from("/"))));
+        for d in mounts::devices(&self.volumes) {
+            let row = match d.at {
+                At::Folder(p) => folder(p),
+                at => Row::Mount(at),
+            };
+            rows.push(("Devices", d.icon, d.name, row));
+        }
+        for m in self.volumes.mounts().into_iter().filter(|m| !m.is_shadowed()) {
+            let root = m.root();
+            if let Some(p) = root.path().filter(|_| !root.has_uri_scheme("file")) {
+                rows.push(("Network", "luma-network-symbolic", m.name().to_string(), folder(p)));
             }
         }
-        for (section, icon, label, place) in rows {
+        let mut kept = Vec::with_capacity(rows.len());
+        for (section, icon, label, to) in rows {
             let b = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             b.append(&gtk::Image::from_icon_name(themed(icon)));
             let l = gtk::Label::new(Some(&label));
@@ -841,12 +1309,50 @@ impl Chooser {
             let row = gtk::ListBoxRow::new();
             row.set_child(Some(&b));
             row.set_widget_name(section);
-            if let Place::Folder(p) = &place {
-                row.set_tooltip_text(Some(&p.to_string_lossy()));
+            match &to {
+                Row::Go(Place::Folder(p)) => row.set_tooltip_text(Some(&p.to_string_lossy())),
+                Row::Mount(_) => row.set_tooltip_text(Some("Mount and open")),
+                Row::Go(Place::Recent) => {}
             }
             self.places.append(&row);
-            self.place_paths.borrow_mut().push(place);
+            kept.push(to);
         }
+        *self.rows.borrow_mut() = kept;
+    }
+
+    /// Mark the row of the place being shown, if it has one.
+    fn mark_place(&self) {
+        let here = self.place.borrow().clone();
+        let idx = self.rows.borrow().iter().position(|r| matches!(r, Row::Go(p) if *p == here));
+        match idx.and_then(|i| self.places.row_at_index(i as i32)) {
+            Some(r) => self.places.select_row(Some(&r)),
+            None => self.places.unselect_all(),
+        }
+    }
+
+    /// Mount a drive and go there.
+    fn mount(self: &Rc<Self>, at: At) {
+        let me = Rc::downgrade(self);
+        let window: gtk::Window = self.window.clone().upcast();
+        glib::spawn_future_local(async move {
+            let r = match at {
+                At::Folder(p) => Ok(p),
+                At::Volume(v) => mounts::mount_volume(&window, &v).await,
+                At::Block(dev) => mounts::mount_block(&dev).await,
+            };
+            let Some(c) = me.upgrade() else { return };
+            match r {
+                Ok(p) => {
+                    // The volume monitor does not report every drive.
+                    c.fill_places();
+                    c.go(Place::Folder(p), true);
+                }
+                Err(e) => {
+                    c.mark_place();
+                    dialogs::error(&window, "Could not mount", &e);
+                }
+            }
+        });
     }
 
     fn go(self: &Rc<Self>, to: Place, record: bool) {
@@ -855,9 +1361,14 @@ impl Chooser {
             self.back.borrow_mut().push(from);
             self.forward.borrow_mut().clear();
         }
+        self.stop_search();
         self.search.set_text("");
+        self.searching.set(false);
+        self.truncated.set(false);
+        self.selection.unselect_all();
         match &to {
             Place::Folder(p) => {
+                *self.dir.borrow_mut() = p.clone();
                 self.filter_model.set_model(Some(&self.dir_list));
                 self.dir_list.set_file(Some(&gio::File::for_path(p)));
                 self.crumbs.set_path(p);
@@ -870,15 +1381,39 @@ impl Chooser {
                 self.crumbs.set_label("Recent");
             }
         }
-        // Mark the matching place, if there is one.
-        let idx = self.place_paths.borrow().iter().position(|p| *p == to);
-        match idx.and_then(|i| self.places.row_at_index(i as i32)) {
-            Some(r) => self.places.select_row(Some(&r)),
-            None => self.places.unselect_all(),
+        self.results.remove_all();
+        self.mark_place();
+        self.sync_view();
+    }
+
+    /// The folder files are saved to and new folders are made in. Columns can
+    /// be several folders below the place they started at.
+    fn folder(&self) -> Option<PathBuf> {
+        if self.shown_view() == "column" {
+            let at = self.column_at.borrow();
+            return match &at.1 {
+                Some(i) if is_dir(i) => path_of(i),
+                _ => Some(at.0.clone()),
+            };
         }
-        self.selection.unselect_all();
-        self.update();
-        self.update_empty();
+        match &*self.place.borrow() {
+            Place::Folder(p) => Some(p.clone()),
+            Place::Recent => None,
+        }
+    }
+
+    /// Where the file being saved goes. A search result or a recent file whose
+    /// name was taken over is replaced where it is.
+    fn save_folder(&self) -> Option<PathBuf> {
+        let scattered = self.searching.get() || *self.place.borrow() == Place::Recent;
+        if scattered
+            && let [one] = self.selected().as_slice()
+            && !is_dir(one)
+            && self.name.text() == one.display_name()
+        {
+            return path_of(one).and_then(|p| p.parent().map(Path::to_path_buf));
+        }
+        self.folder()
     }
 
     /// Recent files that still exist, newest first.
@@ -932,17 +1467,28 @@ impl Chooser {
             return;
         }
         let Some(f) = gtk::prelude::GtkWindowExt::focus(&self.window) else { return };
-        let view: &gtk::Widget = self.view.upcast_ref();
-        if &f == view || f.parent().as_ref() == Some(view) {
-            self.view.scroll_to(0, None, gtk::ListScrollFlags::FOCUS, None);
+        let on = |v: &gtk::Widget| &f == v || f.parent().as_ref() == Some(v);
+        let list = match self.shown_view().as_str() {
+            "list" => Some(self.view.clone().upcast()),
+            "grid" => self.grid.widget.child(),
+            _ => None,
+        };
+        if list.is_some_and(|v| on(&v)) {
+            self.focus_view();
         }
     }
 
     fn update_empty(&self) {
-        let loading = matches!(*self.place.borrow(), Place::Folder(_)) && self.dir_list.is_loading();
+        let busy = self.search_run.borrow().is_some();
+        let loading =
+            !self.searching.get() && matches!(*self.place.borrow(), Place::Folder(_)) && self.dir_list.is_loading();
         let none = self.filter_model.n_items() == 0 && !loading;
         if none {
-            let (title, desc) = if !self.search.text().is_empty() {
+            let (title, desc) = if busy {
+                ("Searching…", "")
+            } else if self.searching.get() {
+                ("No matches", "Nothing in this folder or the folders in it has that in its name.")
+            } else if !self.search.text().is_empty() {
                 ("No matches", "Nothing here has that in its name.")
             } else if *self.place.borrow() == Place::Recent {
                 ("No recent files", "Files you open in Luma show up here.")
@@ -951,6 +1497,8 @@ impl Chooser {
             } else {
                 ("Empty folder", "")
             };
+            let icon = if self.search.text().is_empty() { "luma-folder-symbolic" } else { "luma-search-symbolic" };
+            self.empty.set_icon_name(Some(themed(icon)));
             self.empty.set_title(title);
             self.empty.set_description(Some(desc).filter(|d| !d.is_empty()));
         }
@@ -958,6 +1506,9 @@ impl Chooser {
     }
 
     fn selected(&self) -> Vec<gio::FileInfo> {
+        if self.shown_view() == "column" {
+            return self.column_at.borrow().1.iter().cloned().collect();
+        }
         let bits = self.selection.selection();
         (0..bits.size() as u32)
             .filter_map(|n| self.selection.item(bits.nth(n)).and_downcast::<gio::FileInfo>())
@@ -979,12 +1530,22 @@ impl Chooser {
     fn update(&self) {
         let sel = self.selected();
         let ok = match &self.req.mode {
-            Mode::Open { directory: true, .. } => true,
+            Mode::Open { directory: true, .. } => !sel.is_empty() || self.folder().is_some(),
             Mode::Open { .. } => !sel.is_empty(),
-            Mode::Save { .. } => !self.name.text().trim().is_empty(),
-            Mode::SaveMany { .. } => matches!(*self.place.borrow(), Place::Folder(_)),
+            Mode::Save { .. } => !self.name.text().trim().is_empty() && self.save_folder().is_some(),
+            Mode::SaveMany { .. } => self.folder().is_some(),
         };
         self.accept.set_sensitive(ok);
+        let scattered = self.searching.get() || *self.place.borrow() == Place::Recent;
+        self.status.set_text(&match sel.as_slice() {
+            [one] if scattered => {
+                path_of(one).and_then(|p| p.parent().map(|d| format!("In {}", tilde(d)))).unwrap_or_default()
+            }
+            _ if self.searching.get() => {
+                results_text(self.results.n_items(), self.search_run.borrow().is_some(), self.truncated.get())
+            }
+            _ => String::new(),
+        });
         self.nav[0].set_sensitive(!self.back.borrow().is_empty());
         self.nav[1].set_sensitive(!self.forward.borrow().is_empty());
         self.nav[2].set_sensitive(match &*self.place.borrow() {
@@ -1014,10 +1575,7 @@ impl Chooser {
         if !self.accept.is_sensitive() {
             return;
         }
-        let folder = match &*self.place.borrow() {
-            Place::Folder(p) => Some(p.clone()),
-            Place::Recent => None,
-        };
+        let folder = self.folder();
         let uri = |p: &Path| gio::File::for_path(p).uri().to_string();
         match self.req.mode.clone() {
             Mode::Open { directory, .. } => {
@@ -1049,7 +1607,7 @@ impl Chooser {
                 self.finish(Answer::Picked { uris, filter: self.current_filter() });
             }
             Mode::Save { .. } => {
-                let Some(dir) = folder else { return };
+                let Some(dir) = self.save_folder() else { return };
                 let name = self.name.text().trim().to_string();
                 if let Err(e) = valid_name(&name) {
                     self.name.add_css_class("error");
@@ -1134,12 +1692,29 @@ impl Chooser {
 
 #[cfg(test)]
 mod tests {
-    use super::{plain_label, valid_name};
+    use super::{found_in, plain_label, results_text, valid_name};
+    use std::path::Path;
 
     #[test]
     fn mnemonics_are_dropped() {
         assert_eq!(plain_label("_Open"), "Open");
         assert_eq!(plain_label("Save__As"), "Save_As");
+    }
+
+    #[test]
+    fn results_say_where_they_are() {
+        let root = Path::new("/mnt/storage");
+        assert_eq!(found_in(root, Path::new("/mnt/storage/a/b/c.txt")), "a/b");
+        assert_eq!(found_in(root, Path::new("/mnt/storage/c.txt")), "/mnt/storage");
+    }
+
+    #[test]
+    fn results_are_counted() {
+        assert_eq!(results_text(0, true, false), "Searching…");
+        assert_eq!(results_text(0, false, false), "");
+        assert_eq!(results_text(1, false, false), "1 result");
+        assert_eq!(results_text(12, true, false), "12 found so far…");
+        assert!(results_text(1000, false, true).starts_with("First 1000 results"));
     }
 
     #[test]

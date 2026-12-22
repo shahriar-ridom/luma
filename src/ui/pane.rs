@@ -196,6 +196,7 @@ impl Pane {
             item_claimed: Rc::default(),
             tags: Rc::default(),
             git: Rc::default(),
+            passive: false,
         };
         let o = open.clone();
         let list = FileList::new(&ctx, move |i| o(i));

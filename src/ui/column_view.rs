@@ -19,6 +19,17 @@ pub struct MillerColumns {
     show_hidden: Cell<bool>,
     root: RefCell<PathBuf>,
     on_open_file: Rc<dyn Fn(PathBuf)>,
+    /// Entries this turns down are left out (the Open dialog's file types).
+    filter: RefCell<Rc<dyn Fn(&gio::FileInfo) -> bool>>,
+    /// Told the folder of the column that changed and what is selected there.
+    on_select: RefCell<Rc<dyn Fn(&Path, Option<gio::FileInfo>)>>,
+    /// Keyboard focus is wanted in the first column once it has loaded.
+    focus_first: Cell<bool>,
+}
+
+fn focus_first(lv: &gtk::ListView) {
+    lv.scroll_to(0, gtk::ListScrollFlags::FOCUS, None);
+    lv.grab_focus();
 }
 
 impl MillerColumns {
@@ -35,7 +46,39 @@ impl MillerColumns {
             show_hidden: Cell::new(false),
             root: RefCell::default(),
             on_open_file: Rc::new(on_open_file),
+            filter: RefCell::new(Rc::new(|_| true)),
+            on_select: RefCell::new(Rc::new(|_, _| {})),
+            focus_first: Cell::new(false),
         })
+    }
+
+    pub fn set_filter(&self, f: impl Fn(&gio::FileInfo) -> bool + 'static) {
+        *self.filter.borrow_mut() = Rc::new(f);
+    }
+
+    pub fn set_on_select(&self, f: impl Fn(&Path, Option<gio::FileInfo>) + 'static) {
+        *self.on_select.borrow_mut() = Rc::new(f);
+    }
+
+    /// Put keyboard focus on the first entry, now or when the folder has loaded.
+    pub fn focus(&self) {
+        let first = self
+            .row
+            .first_child()
+            .and_then(|holder| holder.first_child())
+            .and_downcast::<gtk::ScrolledWindow>()
+            .and_then(|sw| sw.child())
+            .and_downcast::<gtk::ListView>();
+        match first {
+            Some(lv) if lv.model().is_some_and(|m| m.n_items() > 0) => focus_first(&lv),
+            _ => self.focus_first.set(true),
+        }
+    }
+
+    /// Drop every column. Their handlers hold this view, so an owner that
+    /// closes calls this to let it go.
+    pub fn clear(&self) {
+        self.truncate(0);
     }
 
     pub fn set_show_hidden(self: &Rc<Self>, v: bool) {
@@ -72,8 +115,10 @@ impl MillerColumns {
     fn push_dir(self: &Rc<Self>, dir: PathBuf) {
         let store = gio::ListStore::new::<gio::FileInfo>();
         let hidden = self.show_hidden.get();
+        let wanted = self.filter.borrow().clone();
         let filter = gtk::CustomFilter::new(move |o| {
-            o.downcast_ref::<gio::FileInfo>().is_some_and(|i| hidden || !(i.is_hidden() || i.is_backup()))
+            o.downcast_ref::<gio::FileInfo>()
+                .is_some_and(|i| (hidden || !(i.is_hidden() || i.is_backup())) && wanted(i))
         });
         let fm = gtk::FilterListModel::new(Some(store.clone()), Some(filter));
         let sorter = gtk::CustomSorter::new(|a, b| {
@@ -142,7 +187,10 @@ impl MillerColumns {
         let dir2 = dir.clone();
         sel.connect_selection_changed(move |s, _, _| {
             this.truncate(position + 1);
-            if let Some(info) = s.selected_item().and_downcast::<gio::FileInfo>() {
+            let picked = s.selected_item().and_downcast::<gio::FileInfo>();
+            let told = this.on_select.borrow().clone();
+            told(&dir2, picked.clone());
+            if let Some(info) = picked {
                 let p = dir2.join(info.name());
                 if is_dir(&info) {
                     this.push_dir(p);
@@ -164,12 +212,21 @@ impl MillerColumns {
         // Load asynchronously, incrementally.
         let token = LoadToken::default();
         let id = token.next();
+        let this = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let _ = filesystem::load_dir(&gio::File::for_path(&dir), &token, id, |batch| {
                 let items: Vec<glib::Object> = batch.into_iter().map(Into::into).collect();
                 store.extend_from_slice(&items);
             })
             .await;
+            // A column replaced while it loaded is no longer in the window.
+            if position == 0
+                && lv.root().is_some()
+                && this.upgrade().is_some_and(|t| t.focus_first.replace(false))
+                && lv.model().is_some_and(|m| m.n_items() > 0)
+            {
+                focus_first(&lv);
+            }
         });
         self.scroll_end();
     }

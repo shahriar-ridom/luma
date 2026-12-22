@@ -6,7 +6,10 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     rc::Rc,
+    sync::Arc,
 };
+
+use crate::services::plate;
 
 const MAX_ACTIVE: usize = 4;
 const MAX_CACHE: usize = 600;
@@ -18,6 +21,9 @@ type Key = (String, i32, u64);
 
 struct Job {
     key: Key,
+    path: String,
+    /// The active pack's plate, when it has one: the thumbnail goes on it (see `plate`).
+    frame: Option<Arc<plate::Frame>>,
     wanted: Box<dyn Fn() -> bool>,
     done: Box<dyn Fn(gdk::Texture)>,
 }
@@ -148,13 +154,15 @@ impl Thumbnailer {
         wanted: impl Fn() -> bool + 'static,
         done: impl Fn(gdk::Texture) + 'static,
     ) {
-        let key = (path, size, mtime);
+        let frame = plate::current();
+        // a framed and a plain thumbnail of one file are different pictures
+        let key = (if frame.is_some() { format!("{path}\0plate") } else { path.clone() }, size, mtime);
         let hit = self.0.cache.borrow_mut().get(&key);
         if let Some(t) = hit {
             done(t);
             return;
         }
-        self.0.queue.borrow_mut().push_back(Job { key, wanted: Box::new(wanted), done: Box::new(done) });
+        self.0.queue.borrow_mut().push_back(Job { key, path, frame, wanted: Box::new(wanted), done: Box::new(done) });
         self.pump();
     }
 
@@ -166,9 +174,13 @@ impl Thumbnailer {
             }
             self.0.active.set(self.0.active.get() + 1);
             let this = self.clone();
-            let (path, size, _) = job.key.clone();
+            let (path, size, frame) = (job.path.clone(), job.key.1, job.frame.clone());
             glib::spawn_future_local(async move {
-                let res = gio::spawn_blocking(move || decode(&path, size)).await;
+                let res = gio::spawn_blocking(move || match frame {
+                    Some(f) => decode_on_plate(&path, size, &f),
+                    None => decode(&path, size),
+                })
+                .await;
                 this.0.active.set(this.0.active.get() - 1);
                 if let Ok(Some(d)) = res {
                     let tex = to_texture(d);
@@ -199,6 +211,19 @@ fn decode(path: &str, size: i32) -> Option<Decoded> {
     let pb = gdk_pixbuf::Pixbuf::from_file_at_scale(path, size, size, true).ok()?;
     let pb = pb.apply_embedded_orientation().unwrap_or(pb);
     Some((pb.read_pixel_bytes().to_vec(), pb.width(), pb.height(), pb.rowstride() as usize, pb.has_alpha()))
+}
+
+/// Decode `path` big enough to fill the plate of an icon of `size`, and put it on the plate.
+fn decode_on_plate(path: &str, size: i32, frame: &plate::Frame) -> Option<Decoded> {
+    let (_, w, h) = gdk_pixbuf::Pixbuf::file_info(path)?;
+    if w <= 0 || h <= 0 || w as u64 * h as u64 > MAX_PIXELS {
+        return None;
+    }
+    // scale so the short side covers the plate; the long side is cropped by `compose`
+    let k = (frame.plate_px(size) as f64 / w.min(h) as f64).min(1.0);
+    let pb = gdk_pixbuf::Pixbuf::from_file_at_scale(path, (w as f64 * k).ceil() as i32, (h as f64 * k).ceil() as i32, true).ok()?;
+    let pb = pb.apply_embedded_orientation().unwrap_or(pb);
+    Some((frame.compose(&pb, size), size, size, size as usize * 4, true))
 }
 
 fn to_texture((bytes, w, h, stride, alpha): Decoded) -> gdk::Texture {

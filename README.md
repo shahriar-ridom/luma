@@ -70,7 +70,7 @@ The script picks the right package for your system, checks it against the releas
 - **Older GTK** (Ubuntu 22.04, for example) gets the AppImage.
 - **Alpine, Void musl, or a CPU other than x86_64 and ARM64:** Luma is built from source. The script asks before installing build tools and borrows a temporary Rust toolchain if yours is missing or too old.
 
-Run the same command again to update. Options go after `sh -s --`, for example `... | sh -s -- --appimage`. Also available: `--tarball`, `--source`, `--yes`, `--version 0.9.0` and `--dry-run`.
+Run the same command again to update. Options go after `sh -s --`, for example `... | sh -s -- --appimage`. Also available: `--tarball`, `--source`, `--yes`, `--version 0.10.0` and `--dry-run`.
 
 ### Or download a package
 
@@ -198,7 +198,7 @@ Select a file and press `Space`. Arrow keys step through files, `Enter` opens, `
 
 - **Google Drive** mounted as a folder through `rclone`.
 - **Network** (`Ctrl+K`): SFTP, SMB, FTP and WebDAV through GVfs. Passwords are never saved or shown.
-- **Share.** Right-click files → **Share** to send them to a phone over KDE Connect, over Bluetooth, with LocalSend, to Telegram or by email. Only what's installed is listed.
+- **Share.** Right-click files → **Share** to send them to a phone over KDE Connect, Zorin Connect or GSConnect, over Bluetooth, with LocalSend, to Telegram or by email. Only what's installed is listed.
 
 ### Disk Manager
 
@@ -223,7 +223,7 @@ Administrator steps come from a fixed list, run through `pkexec`, and always sho
 ### Desktop integration
 
 - **Default file manager.** **Settings → General → Default file manager** makes Luma open folders and handle "Show in folder" (`org.freedesktop.FileManager1`). Turning it off puts your old one back.
-- **Open and Save dialogs.** **Settings → General → Open and Save dialogs** gives browsers, editors and other apps Luma's file chooser, through its own `xdg-desktop-portal` backend (`luma --portal`). It has the sidebar, path bar, filter, type filters, New Folder, and asks before replacing a file.
+- **Open and Save dialogs.** **Settings → General → Open and Save dialogs** gives browsers, editors and other apps Luma's file chooser, through its own `xdg-desktop-portal` backend (`luma --portal`). It has the sidebar with all your drives, the path bar, the four views, search in the folder and everything below it, type filters, New Folder, and asks before replacing a file.
 
 ### Settings and extensions
 

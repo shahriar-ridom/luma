@@ -5,6 +5,7 @@ pub mod default_fm;
 pub mod diskmgr;
 pub mod document;
 pub mod mounts;
+pub mod plate;
 pub mod storage;
 pub mod thumbnail;
 pub mod update;

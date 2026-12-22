@@ -16,13 +16,14 @@ use crate::ui::{
 pub struct GalleryView {
     pub widget: gtk::Box,
     preview: Rc<Preview>,
-    selection: gtk::MultiSelection,
+    selection: gtk::SelectionModel,
     ctx: ItemCtx,
     strip: gtk::ListView,
 }
 
 impl GalleryView {
-    pub fn new(selection: &gtk::MultiSelection, ctx: &ItemCtx, thumbs: Thumbnailer) -> Rc<Self> {
+    pub fn new(selection: &impl IsA<gtk::SelectionModel>, ctx: &ItemCtx, thumbs: Thumbnailer) -> Rc<Self> {
+        let selection: &gtk::SelectionModel = selection.upcast_ref();
         let preview = Preview::new(true);
         let prev = gtk::Button::from_icon_name(crate::application::icons::themed("luma-back-symbolic"));
         let next = gtk::Button::from_icon_name(crate::application::icons::themed("luma-forward-symbolic"));
@@ -34,7 +35,12 @@ impl GalleryView {
         let main = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         main.append(&prev);
         preview.widget.set_hexpand(true);
-        main.append(&preview.widget);
+        // In a short window the preview scrolls instead of pushing the strip out.
+        let preview_sw = gtk::ScrolledWindow::new();
+        preview_sw.set_child(Some(&preview.widget));
+        preview_sw.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        preview_sw.set_hexpand(true);
+        main.append(&preview_sw);
         main.append(&next);
         main.set_vexpand(true);
 
@@ -107,10 +113,21 @@ impl GalleryView {
         self.selection.select_item(to as u32, true);
     }
 
+    /// Called with the position of an item opened from the strip.
+    pub fn connect_activate(&self, f: impl Fn(u32) + 'static) {
+        self.strip.connect_activate(move |_, pos| f(pos));
+    }
+
+    /// Put keyboard focus on the item at `pos`.
+    pub fn focus(&self, pos: u32) {
+        self.strip.scroll_to(pos, gtk::ListScrollFlags::FOCUS, None);
+        self.strip.grab_focus();
+    }
+
     pub fn update(&self) {
         let target: Option<Target> = self.current().and_then(|p| {
             let info = self.selection.item(p).and_downcast::<gio::FileInfo>()?;
-            Some((self.ctx.dir.borrow().join(info.name()), info))
+            Some((crate::core::filesystem::entry_path(&info, &self.ctx.dir.borrow()), info))
         });
         if let Some(p) = self.current() {
             self.strip.scroll_to(p, gtk::ListScrollFlags::NONE, None);

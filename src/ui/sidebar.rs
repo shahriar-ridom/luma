@@ -452,72 +452,27 @@ impl Sidebar {
         let menu = vec![self.disk_manager_item(None)];
         self.add("Devices", crate::application::icons::themed("luma-drive-symbolic"), "Computer", t, p, None, menu);
         let vm = gio::VolumeMonitor::get();
-        let mut net_mounts = Vec::new();
-        for m in vm.mounts().into_iter().filter(|m| !m.is_shadowed()) {
-            let root = m.root();
-            match root.path().filter(|_| root.has_uri_scheme("file")) {
-                Some(p) if p != Path::new("/") => {
-                    let suffix = self.eject_widget(&m);
-                    let dev = m.volume().and_then(|v| v.identifier("unix-device")).map(|d| d.to_string());
-                    let menu = vec![self.disk_manager_item(dev)];
-                    self.add(
-                        "Devices",
-                        crate::application::icons::themed("luma-removable-symbolic"),
-                        &m.name(),
-                        Target::Path(p.clone()),
-                        Some(p),
-                        suffix,
-                        menu,
-                    );
+        for d in mounts::devices(&vm) {
+            let mut menu = vec![self.disk_manager_item(d.node.clone())];
+            let suffix = d.mount.as_ref().and_then(|m| self.eject_widget(m));
+            let (target, path) = match d.at {
+                mounts::At::Folder(p) => {
+                    // Without a GIO mount there is no eject button.
+                    if d.mount.is_none() {
+                        menu.extend(d.node.map(|n| self.unmount_block_item(n)));
+                    }
+                    (Target::Path(p.clone()), Some(p))
                 }
-                Some(_) => {}
-                None => net_mounts.push(m),
-            }
-        }
-        // Drives GIO does not list (fstab mounts, and every partition when no
-        // UDisks volume monitor runs), mounted or not.
-        let mut taken: Vec<String> = vec![];
-        for m in vm.mounts() {
-            taken.extend(m.root().path().map(|p| p.display().to_string()));
-            taken.extend(m.volume().and_then(|v| v.identifier("unix-device")).map(|d| d.to_string()));
-        }
-        taken.extend(vm.volumes().iter().filter_map(|v| v.identifier("unix-device")).map(|d| d.to_string()));
-        for v in self.block_volumes() {
-            if taken.contains(&v.path) || v.mounts.iter().any(|m| taken.contains(m)) {
-                continue;
-            }
-            let mut menu = vec![self.disk_manager_item(Some(v.path.clone()))];
-            let (target, path) = match v.mounts.first() {
-                Some(m) => {
-                    menu.push(self.unmount_block_item(v.path.clone()));
-                    (Target::Path(PathBuf::from(m)), Some(PathBuf::from(m)))
-                }
-                None => (Target::Block(v.path.clone()), None),
+                mounts::At::Volume(v) => (Target::Volume(v), None),
+                mounts::At::Block(dev) => (Target::Block(dev), None),
             };
-            self.add(
-                "Devices",
-                crate::application::icons::themed("luma-drive-symbolic"),
-                &v.display_name(),
-                target,
-                path,
-                None,
-                menu,
-            );
+            self.add("Devices", crate::application::icons::themed(d.icon), &d.name, target, path, suffix, menu);
         }
-        for v in vm.volumes() {
-            if v.get_mount().is_none() && v.can_mount() {
-                let menu = vec![self.disk_manager_item(v.identifier("unix-device").map(|d| d.to_string()))];
-                self.add(
-                    "Devices",
-                    crate::application::icons::themed("luma-removable-symbolic"),
-                    &v.name(),
-                    Target::Volume(v.clone()),
-                    None,
-                    None,
-                    menu,
-                );
-            }
-        }
+        let net_mounts: Vec<gio::Mount> = vm
+            .mounts()
+            .into_iter()
+            .filter(|m| !m.is_shadowed() && !(m.root().has_uri_scheme("file") && m.root().path().is_some()))
+            .collect();
 
         // Network: saved connections, live mounts that aren't saved, connect row.
         let saved = self.state.db.connections().unwrap_or_default();
@@ -647,20 +602,6 @@ impl Sidebar {
         self.select_path(&cur);
     }
 
-    /// An eject / disconnect button for mounts that support it.
-    /// The user's own partitions from `lsblk`. Empty if lsblk is missing.
-    fn block_volumes(&self) -> Vec<crate::core::diskmgr::devices::Volume> {
-        use crate::core::diskmgr::{Runner, ToolSet, devices, exec::StdRunner};
-        let Some(cmd) = devices::lsblk_cmd(&ToolSet::detect()) else { return vec![] };
-        let runner = StdRunner { timeout: std::time::Duration::from_secs(3) };
-        match runner.run(&cmd, &std::sync::atomic::AtomicBool::new(false)) {
-            Ok(o) if o.success() => {
-                devices::parse_lsblk(&o.stdout).map(|d| devices::data_volumes(&d)).unwrap_or_default()
-            }
-            _ => vec![],
-        }
-    }
-
     fn unmount_block_item(&self, dev: String) -> (String, Rc<dyn Fn()>) {
         let w = self.me.clone();
         (
@@ -679,6 +620,7 @@ impl Sidebar {
         )
     }
 
+    /// An eject / disconnect button for mounts that support it.
     fn eject_widget(&self, m: &gio::Mount) -> Option<gtk::Widget> {
         if !(m.can_unmount() || m.can_eject()) {
             return None;

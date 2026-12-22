@@ -62,6 +62,17 @@ impl Pane {
                     self.env.ops.toast(&format!("Could not share: {e}"));
                 }
             }
+            Some(Send::Phone { service, object, name }) => {
+                let t = self.clone();
+                self.env.ops.run_job(
+                    "Sharing",
+                    move |_| share::send_to_phone(service, &object, &paths),
+                    move |r| match r {
+                        Ok(()) => t.env.ops.toast(&format!("Sending to {name}")),
+                        Err(e) => t.env.ops.toast(&format!("Could not share: {e}")),
+                    },
+                );
+            }
             Some(Send::Wait { argv, done }) => {
                 let t = self.clone();
                 self.env.ops.run_job(

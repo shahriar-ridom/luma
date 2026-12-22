@@ -218,6 +218,15 @@ pub fn icon_for(mime: &str, is_dir: bool) -> gio::Icon {
     gio::ThemedIcon::from_names(&refs).upcast()
 }
 
+/// Where `info` is: entries of a search or of Recent carry their own file, the
+/// rest are in `dir`.
+pub fn entry_path(info: &gio::FileInfo, dir: &std::path::Path) -> std::path::PathBuf {
+    info.attribute_object("standard::file")
+        .and_then(|o| o.downcast::<gio::File>().ok())
+        .and_then(|f| f.path())
+        .unwrap_or_else(|| dir.join(info.name()))
+}
+
 /// The entry's icon, with a link emblem for symbolic links.
 pub fn file_icon(info: &gio::FileInfo) -> Option<gio::Icon> {
     let mime = info.content_type().map(|c| c.to_string()).unwrap_or_default();

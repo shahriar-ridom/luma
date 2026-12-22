@@ -26,6 +26,24 @@ pub struct ItemCtx {
     pub tags: Rc<RefCell<std::collections::HashMap<String, Vec<String>>>>,
     /// File name → Git state ("*" = everything in this folder).
     pub git: Rc<RefCell<std::collections::HashMap<String, crate::integrations::git::FileState>>>,
+    /// Items only show and select: no context menu, drags or drops.
+    pub passive: bool,
+}
+
+impl ItemCtx {
+    /// For the Open and Save dialogs, which pick files and change none.
+    pub fn passive(dir: Rc<RefCell<PathBuf>>) -> Self {
+        Self {
+            selection: Rc::default(),
+            dir,
+            on_context: Rc::new(|_, _, _| {}),
+            on_drop: Rc::new(|_, _, _| {}),
+            item_claimed: Rc::default(),
+            tags: Rc::default(),
+            git: Rc::default(),
+            passive: true,
+        }
+    }
 }
 
 fn files_from_bitset(sel: &gtk::MultiSelection, bits: &gtk::Bitset, dir: &std::path::Path) -> Vec<gio::File> {
@@ -51,6 +69,9 @@ pub fn drop_target(on_drop: DropFn, dest: impl Fn() -> Option<PathBuf> + 'static
 
 /// Wire up a freshly created item widget. Call from the factory's `setup`.
 pub fn setup_item(item: &gtk::ListItem, widget: &impl IsA<gtk::Widget>, ctx: &ItemCtx) {
+    if ctx.passive {
+        return;
+    }
     let widget = widget.as_ref();
 
     // Context menu.
