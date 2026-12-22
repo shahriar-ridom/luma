@@ -100,10 +100,16 @@ impl CleanReport {
 /// Free bytes for unprivileged users, summed over the filesystems holding
 /// `paths`, each counted once. Paths that cannot be read are left out.
 pub fn free_bytes(paths: &[&Path]) -> Option<u64> {
-    let mut seen = vec![];
-    for st in paths.iter().filter_map(|p| nix::sys::statvfs::statvfs(*p).ok()) {
-        if !seen.iter().any(|(id, _)| *id == st.filesystem_id()) {
-            seen.push((st.filesystem_id(), st.blocks_available() * st.fragment_size()));
+    let stats = paths.iter().filter_map(|p| nix::sys::statvfs::statvfs(*p).ok());
+    sum_once(stats.map(|st| (st.filesystem_id(), st.blocks_available() * st.fragment_size())))
+}
+
+/// Adds up the bytes of each filesystem id, counting repeated ids once.
+fn sum_once<I: PartialEq>(stats: impl Iterator<Item = (I, u64)>) -> Option<u64> {
+    let mut seen: Vec<(I, u64)> = vec![];
+    for (id, bytes) in stats {
+        if !seen.iter().any(|(s, _)| *s == id) {
+            seen.push((id, bytes));
         }
     }
     (!seen.is_empty()).then(|| seen.iter().map(|(_, b)| b).sum())
@@ -499,7 +505,14 @@ mod tests {
         let (root, gone) = (Path::new("/"), Path::new("/definitely/not/here"));
         assert!(free_bytes(&[root]).is_some());
         assert!(free_bytes(&[gone]).is_none());
-        assert_eq!(free_bytes(&[root, root, gone]), free_bytes(&[root]), "one filesystem counts once");
+        assert!(free_bytes(&[root, gone]).is_some(), "a missing path doesn't hide the rest");
+    }
+
+    // Fixed numbers: free space on a live disk can change between two reads.
+    #[test]
+    fn one_filesystem_counts_once() {
+        assert_eq!(sum_once([(1, 100), (1, 96), (2, 50)].into_iter()), Some(150));
+        assert_eq!(sum_once(std::iter::empty::<(u64, u64)>()), None);
     }
 
     #[test]

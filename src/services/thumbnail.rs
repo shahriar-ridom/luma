@@ -221,7 +221,9 @@ fn decode_on_plate(path: &str, size: i32, frame: &plate::Frame) -> Option<Decode
     }
     // scale so the short side covers the plate; the long side is cropped by `compose`
     let k = (frame.plate_px(size) as f64 / w.min(h) as f64).min(1.0);
-    let pb = gdk_pixbuf::Pixbuf::from_file_at_scale(path, (w as f64 * k).ceil() as i32, (h as f64 * k).ceil() as i32, true).ok()?;
+    let pb =
+        gdk_pixbuf::Pixbuf::from_file_at_scale(path, (w as f64 * k).ceil() as i32, (h as f64 * k).ceil() as i32, true)
+            .ok()?;
     let pb = pb.apply_embedded_orientation().unwrap_or(pb);
     Some((frame.compose(&pb, size), size, size, size as usize * 4, true))
 }

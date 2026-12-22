@@ -54,7 +54,8 @@ fn load(name: &str) -> Option<Frame> {
 
 /// Tightly packed RGBA bytes of any pixbuf.
 fn rgba(pb: &gdk_pixbuf::Pixbuf) -> Vec<u8> {
-    let (w, h, stride, ch) = (pb.width() as usize, pb.height() as usize, pb.rowstride() as usize, pb.n_channels() as usize);
+    let (w, h, stride, ch) =
+        (pb.width() as usize, pb.height() as usize, pb.rowstride() as usize, pb.n_channels() as usize);
     let src = pb.read_pixel_bytes();
     let mut out = Vec::with_capacity(w * h * 4);
     for y in 0..h {
