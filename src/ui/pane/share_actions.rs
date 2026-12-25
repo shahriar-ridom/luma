@@ -7,28 +7,27 @@ use crate::integrations::{
 };
 
 impl Pane {
-    /// The selected files, or nothing if a folder is among them (none of the
-    /// targets takes folders).
-    fn share_paths(&self) -> Vec<PathBuf> {
-        let Some(dir) = self.cur_dir() else { return vec![] };
+    /// The selected items, and whether a folder is among them (few targets
+    /// take folders).
+    fn share_paths(&self) -> (Vec<PathBuf>, bool) {
+        let Some(dir) = self.cur_dir() else { return (vec![], false) };
         let infos = self.list.selected_infos();
-        if infos.is_empty() || infos.iter().any(filesystem::is_dir) {
-            return vec![];
-        }
-        infos.iter().map(|i| dir.join(i.name())).collect()
+        (infos.iter().map(|i| dir.join(i.name())).collect(), infos.iter().any(filesystem::is_dir))
     }
 
     /// "Share" submenu, grouped into phones, nearby devices and apps.
     pub(super) fn share_menu(&self) -> Option<gio::Menu> {
-        if self.share_paths().is_empty() {
+        let (paths, folders) = self.share_paths();
+        if paths.is_empty() {
             return None;
         }
-        let targets = share::targets();
+        let mut targets = share::targets();
+        targets.retain(|t| !folders || share::takes_folders(&t.key));
         if targets.is_empty() {
             return None;
         }
         let menu = gio::Menu::new();
-        for section in ["Phones", "Nearby", "Apps"] {
+        for section in ["Luma Drop", "Phones", "Nearby", "Apps"] {
             let m = gio::Menu::new();
             for t in targets.iter().filter(|t| t.section == section) {
                 let it = gio::MenuItem::new(Some(&t.label), None);
@@ -45,9 +44,9 @@ impl Pane {
     }
 
     pub fn share(self: &Rc<Self>, key: &str) {
-        let paths = self.share_paths();
+        let (paths, folders) = self.share_paths();
         let Some(dir) = self.cur_dir() else { return };
-        if paths.is_empty() {
+        if paths.is_empty() || folders && !share::takes_folders(key) {
             return;
         }
         match share::send(key, &paths) {

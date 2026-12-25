@@ -1,10 +1,12 @@
 //! Where files can be sent, found from what this computer has when the menu
-//! opens: phones reachable through KDE Connect, Zorin Connect or GSConnect,
-//! Bluetooth, LocalSend, Telegram and the default mail app. Nothing is listed
-//! that is not installed.
+//! opens: phones reachable through Luma Drop, KDE Connect, Zorin Connect or
+//! GSConnect, Bluetooth, LocalSend, Telegram and the default mail app. Nothing
+//! is listed that is not installed.
 
 use std::{
     collections::HashMap,
+    io::{BufRead, BufReader},
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{
         Mutex,
@@ -29,6 +31,14 @@ pub struct Target {
     pub section: &'static str,
     /// Shown but not clickable (an explanation, such as no phone nearby).
     pub enabled: bool,
+}
+
+/// Menu keys of phones paired with Luma Drop, followed by the phone's id.
+const LUMA_DROP: &str = "lumadrop:";
+
+/// Whether the target behind `key` takes folders as well as files.
+pub fn takes_folders(key: &str) -> bool {
+    key.starts_with(LUMA_DROP)
 }
 
 /// How a share is carried out.
@@ -87,9 +97,11 @@ const SHELL_CONNECT: &[ShellConnect] = &[
 struct Phones {
     services: Vec<&'static str>,
     list: Vec<(String, String)>,
+    /// Phones paired with Luma Drop, which has its own section.
+    drop: Vec<(String, String)>,
 }
 
-static PHONES: Mutex<Phones> = Mutex::new(Phones { services: Vec::new(), list: Vec::new() });
+static PHONES: Mutex<Phones> = Mutex::new(Phones { services: Vec::new(), list: Vec::new(), drop: Vec::new() });
 static REFRESHING: AtomicBool = AtomicBool::new(false);
 /// How long opening the menu may wait for the phones. They normally answer in
 /// about 10 ms; a service that is still starting shows up the next time.
@@ -110,6 +122,42 @@ pub fn parse_devices(text: &str) -> Vec<(String, String)> {
             ok.then(|| (id.to_string(), name.trim().to_string()))
         })
         .collect()
+}
+
+/// The phones in the first line Luma Drop's service sends. A sleeping phone
+/// can still be woken by sending to it, so with none connected all are listed.
+fn parse_drop_phones(line: &str) -> Vec<(String, String)> {
+    #[derive(serde::Deserialize)]
+    struct Device {
+        id: String,
+        name: String,
+        online: bool,
+    }
+    #[derive(serde::Deserialize)]
+    struct Hello {
+        list: Vec<Device>,
+    }
+    let Ok(Hello { list }) = serde_json::from_str(line) else { return vec![] };
+    let any_online = list.iter().any(|d| d.online);
+    list.into_iter().filter(|d| d.online || !any_online).map(|d| (format!("{LUMA_DROP}{}", d.id), d.name)).collect()
+}
+
+/// Phones paired with Luma Drop; none when its service is not running.
+fn drop_phones() -> Vec<(String, String)> {
+    let ask = || -> std::io::Result<String> {
+        let socket = UnixStream::connect(glib::user_runtime_dir().join("lumadrop.sock"))?;
+        socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+        let mut line = String::new();
+        BufReader::new(socket).read_line(&mut line)?;
+        Ok(line)
+    };
+    ask().map(|l| parse_drop_phones(&l)).unwrap_or_default()
+}
+
+/// Luma Drop's command. Its installer uses `~/.local/bin`, which is not in
+/// every desktop's `PATH`.
+fn drop_program() -> Option<PathBuf> {
+    program(&["lumadrop"]).or_else(|| Some(glib::home_dir().join(".local/bin/lumadrop")).filter(|p| p.is_file()))
 }
 
 /// Phones KDE Connect can reach. When there are none it is asked to look
@@ -172,7 +220,7 @@ fn look_for_phones() -> Option<mpsc::Receiver<()>> {
     }
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new().name("fm-share-devices".into()).spawn(move || {
-        let mut found = Phones::default();
+        let mut found = Phones { drop: drop_phones(), ..Default::default() };
         if let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
             for s in SHELL_CONNECT {
                 if let Some(list) = shell_phones(&bus, s) {
@@ -218,15 +266,18 @@ fn phones_now() -> Phones {
 }
 
 fn phone_targets(found: Phones) -> Vec<Target> {
+    let target = |section| move |(key, label)| Target { key, label, section, enabled: true };
+    let mut out: Vec<_> = found.drop.into_iter().map(target("Luma Drop")).collect();
     if found.list.is_empty() && !found.services.is_empty() {
-        return vec![Target {
+        out.push(Target {
             key: String::new(),
             label: format!("No phone nearby ({})", found.services.join(", ")),
             section: "Phones",
             enabled: false,
-        }];
+        });
     }
-    found.list.into_iter().map(|(key, label)| Target { key, label, section: "Phones", enabled: true }).collect()
+    out.extend(found.list.into_iter().map(target("Phones")));
+    out
 }
 
 fn launch_app(ids: &[&str]) -> Option<gio::AppInfo> {
@@ -276,6 +327,13 @@ pub fn send(key: &str, paths: &[PathBuf]) -> Option<Send> {
     let path = |names: &[&str]| program(names).map(|p| p.to_string_lossy().into_owned());
     let phone_name =
         || phones().list.into_iter().find(|(k, _)| k == key).map(|(_, n)| n).unwrap_or_else(|| "the phone".into());
+    if let Some(id) = key.strip_prefix(LUMA_DROP) {
+        // It reports by itself: on the desktop's island, or with notifications.
+        let mut argv = vec![drop_program()?.to_string_lossy().into_owned()];
+        argv.extend(["send", "--notify", "--to", id, "--"].map(String::from));
+        argv.extend(strings(paths));
+        return Some(Send::Spawn(argv));
+    }
     if let Some(id) = key.strip_prefix("kdeconnect:") {
         let mut argv = vec![path(&["kdeconnect-cli"])?, "-d".into(), id.to_string()];
         for p in strings(paths) {
@@ -402,11 +460,29 @@ mod tests {
     #[test]
     fn no_phone_is_explained_only_when_a_service_is_there() {
         assert!(phone_targets(Phones::default()).is_empty());
-        let t = phone_targets(Phones { services: vec!["Zorin Connect"], list: vec![] });
+        let t = phone_targets(Phones { services: vec!["Zorin Connect"], ..Default::default() });
         assert_eq!((t[0].label.as_str(), t[0].enabled), ("No phone nearby (Zorin Connect)", false));
-        let t =
-            phone_targets(Phones { services: vec!["KDE Connect"], list: vec![("kdeconnect:x".into(), "M35".into())] });
+        let t = phone_targets(Phones {
+            services: vec!["KDE Connect"],
+            list: vec![("kdeconnect:x".into(), "M35".into())],
+            ..Default::default()
+        });
         assert_eq!((t.len(), t[0].label.as_str(), t[0].enabled), (1, "M35", true));
+    }
+
+    #[test]
+    fn luma_drop_phones() {
+        let phones = |a: bool, b: bool| {
+            parse_drop_phones(&format!(
+                r#"{{"t":"devices","shown":true,"list":[{{"id":"a1","name":"M35","online":{a}}},{{"id":"b2","name":"Old","online":{b}}}]}}"#
+            ))
+        };
+        assert_eq!(phones(true, false), [("lumadrop:a1".to_string(), "M35".to_string())]);
+        assert_eq!(phones(false, false).len(), 2, "a sleeping phone can be woken");
+        assert!(parse_drop_phones("").is_empty());
+        let t = phone_targets(Phones { drop: phones(true, false), ..Default::default() });
+        assert_eq!((t.len(), t[0].section, t[0].enabled), (1, "Luma Drop", true));
+        assert!(takes_folders(&t[0].key) && !takes_folders("kdeconnect:a1"));
     }
 
     #[test]

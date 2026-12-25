@@ -4,6 +4,11 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.12.0] - 2026-12-26
+
+- Share lists the phones paired with Luma Drop, which sends over your own Wi-Fi. When Luma Drop isn't running, nothing is added to the menu.
+- Share also appears when folders are selected, if a phone is paired with Luma Drop. The other targets take only files, so they are left out then.
+
 ## [0.11.0] - 2026-12-25
 
 - Click the path to type one. The current folder's name and the empty space beside it turn into a text field (`Ctrl+L` still works); a click on a parent folder goes there as before. Folders are suggested as you type: `↑`/`↓` to choose, `Tab` to complete, `Enter` to go. A path to a file opens its folder with the file selected. The Open and Save dialog has the same field.

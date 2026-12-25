@@ -198,7 +198,7 @@ Select a file and press `Space`. Arrow keys step through files, `Enter` opens, `
 
 - **Google Drive** mounted as a folder through `rclone`.
 - **Network** (`Ctrl+K`): SFTP, SMB, FTP and WebDAV through GVfs. Passwords are never saved or shown.
-- **Share.** Right-click files → **Share** to send them to a phone over KDE Connect, Zorin Connect or GSConnect, over Bluetooth, with LocalSend, to Telegram or by email. Only what's installed is listed.
+- **Share.** Right-click files → **Share** to send them to a phone over Luma Drop (folders too), KDE Connect, Zorin Connect or GSConnect, over Bluetooth, with LocalSend, to Telegram or by email. Only what's installed is listed.
 
 ### Disk Manager
 
