@@ -5,11 +5,14 @@ use std::{
     rc::Rc,
 };
 
-/// Clickable path components. Rebuilt on every navigation.
+/// Clickable path components: a click on a parent goes there, a click on the
+/// current folder or beside the crumbs starts typing a path. Rebuilt on every
+/// navigation.
 pub struct Breadcrumb {
     pub widget: gtk::ScrolledWindow,
     row: gtk::Box,
     on_nav: RefCell<Rc<dyn Fn(PathBuf)>>,
+    on_edit: Rc<RefCell<Option<Rc<dyn Fn()>>>>,
 }
 
 impl Breadcrumb {
@@ -46,7 +49,38 @@ impl Breadcrumb {
         };
         adj.connect_upper_notify(pin.clone());
         adj.connect_page_size_notify(pin);
-        Self { widget, row, on_nav: RefCell::new(Rc::new(on_nav)) }
+        // Crumbs take their own clicks, so this one hears only the space around them.
+        widget.set_tooltip_text(Some("Click to type a path (Ctrl+L)"));
+        widget.set_cursor_from_name(Some("text"));
+        row.set_cursor_from_name(Some("default"));
+        row.set_halign(gtk::Align::Start);
+        let on_edit: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::default();
+        let click = gtk::GestureClick::new();
+        let edit = on_edit.clone();
+        click.connect_released(move |_, _, _, _| {
+            let cb = edit.borrow().clone();
+            if let Some(cb) = cb {
+                cb();
+            }
+        });
+        widget.add_controller(click);
+        Self { widget, row, on_nav: RefCell::new(Rc::new(on_nav)), on_edit }
+    }
+
+    /// What starts typing a path.
+    pub fn set_on_edit(&self, f: impl Fn() + 'static) {
+        *self.on_edit.borrow_mut() = Some(Rc::new(f));
+    }
+
+    fn edit_on_click(&self, b: &gtk::Button) {
+        b.set_tooltip_text(Some("Click to type a path (Ctrl+L)"));
+        let edit = self.on_edit.clone();
+        b.connect_clicked(move |_| {
+            let cb = edit.borrow().clone();
+            if let Some(cb) = cb {
+                cb();
+            }
+        });
     }
 
     /// Where a click on a crumb goes (for owners built after the crumbs).
@@ -66,6 +100,7 @@ impl Breadcrumb {
         let b = gtk::Button::with_label(text);
         b.add_css_class("flat");
         b.add_css_class("fm-crumb-current");
+        self.edit_on_click(&b);
         self.row.append(&b);
     }
 
@@ -94,9 +129,12 @@ impl Breadcrumb {
             b.add_css_class("flat");
             if i == last {
                 b.add_css_class("fm-crumb-current");
+                self.edit_on_click(&b);
+            } else {
+                b.set_tooltip_text(Some(&p.to_string_lossy()));
+                let cb = self.on_nav.borrow().clone();
+                b.connect_clicked(move |_| cb(p.clone()));
             }
-            let cb = self.on_nav.borrow().clone();
-            b.connect_clicked(move |_| cb(p.clone()));
             self.row.append(&b);
         }
     }

@@ -165,6 +165,7 @@ struct OpView {
     name: gtk::Label,
     controls: gtk::Box,
     bar: gtk::ProgressBar,
+    glide: adw::TimedAnimation,
     status: gtk::Label,
     rate: gtk::Label,
 }
@@ -826,6 +827,7 @@ impl Island {
             row,
             name,
             controls,
+            glide: crate::ui::motion::glider(&bar),
             bar,
             status,
             rate,
@@ -854,7 +856,7 @@ impl Island {
         let Some(op) = self.find(id) else { return };
         op.frac.set(frac);
         match frac {
-            Some(f) => op.bar.set_fraction(f),
+            Some(f) => crate::ui::motion::glide(&op.glide, op.bar.fraction(), f),
             None => op.bar.pulse(),
         }
         if !status.is_empty() {

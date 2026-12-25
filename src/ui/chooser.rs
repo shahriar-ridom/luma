@@ -27,8 +27,15 @@ use crate::services::{
     thumbnail::Thumbnailer,
 };
 use crate::ui::{
-    breadcrumb::Breadcrumb, column_view::MillerColumns, dialogs, file_grid::FileGrid, gallery_view::GalleryView,
-    interact::ItemCtx, recent::tilde,
+    breadcrumb::Breadcrumb,
+    column_view::MillerColumns,
+    dialogs,
+    file_grid::{FileGrid, MAX_ICON, MIN_ICON},
+    gallery_view::GalleryView,
+    interact::ItemCtx,
+    motion,
+    path_entry::{Hooks, PathEntry},
+    recent::tilde,
 };
 
 /// The main window's views: name, icon and label, in the order of Ctrl+1…4.
@@ -38,6 +45,9 @@ const VIEWS: [(&str, &str, &str); 4] = [
     ("column", "luma-view-columns-symbolic", "Columns"),
     ("gallery", "luma-view-gallery-symbolic", "Gallery"),
 ];
+
+/// What the options menu sorts by, in the order of `Chooser::sort_cols`.
+const SORT_KEYS: [&str; 3] = ["name", "size", "modified"];
 
 /// A search stops here: past this, a longer name is quicker than scrolling.
 const MAX_RESULTS: u32 = 1000;
@@ -127,7 +137,12 @@ struct Chooser {
     title: gtk::Label,
     places: gtk::ListBox,
     rows: RefCell<Vec<Row>>,
-    location: gtk::Entry,
+    location: Rc<PathEntry>,
+    /// Icon size, for the icon view.
+    zoom: gtk::Scale,
+    /// Sorting and hidden files, for the options menu.
+    options: gio::SimpleActionGroup,
+    sort_cols: [gtk::ColumnViewColumn; 3],
     path_stack: gtk::Stack,
     search: gtk::SearchEntry,
     name: gtk::Entry,
@@ -307,6 +322,10 @@ pub fn open(
     header.pack_start(&nav_box);
     header.pack_start(&view_box);
     header.pack_end(&search);
+    let options_btn = gtk::MenuButton::new();
+    options_btn.set_icon_name(themed("luma-options-symbolic"));
+    options_btn.set_tooltip_text(Some("Sort and hidden files"));
+    header.pack_end(&options_btn);
     header.pack_end(&new_folder);
 
     // ---- places ------------------------------------------------------------
@@ -464,12 +483,15 @@ pub fn open(
 
     // Path: breadcrumbs, or a typed location (Ctrl+L).
     let crumbs = Breadcrumb::new(|_| {});
-    let location = gtk::Entry::new();
-    location.set_placeholder_text(Some("Type a folder, e.g. ~/Documents"));
+    // Files are worth suggesting only where one can be picked.
+    let location = PathEntry::new(!matches!(req.mode, Mode::Open { directory: true, .. } | Mode::SaveMany { .. }));
     let path_stack = gtk::Stack::new();
     path_stack.set_hhomogeneous(false);
+    path_stack.set_hexpand(true);
+    path_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+    path_stack.set_transition_duration(160);
     path_stack.add_named(&crumbs.widget, Some("crumbs"));
-    path_stack.add_named(&location, Some("entry"));
+    path_stack.add_named(&location.entry, Some("entry"));
     let pathbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     pathbar.add_css_class("pane-pathbar");
     pathbar.append(&path_stack);
@@ -516,6 +538,12 @@ pub fn open(
     } else {
         footer.append(&status);
     }
+    let zoom = gtk::Scale::with_range(gtk::Orientation::Horizontal, MIN_ICON as f64, MAX_ICON as f64, 8.0);
+    zoom.set_draw_value(false);
+    zoom.set_width_request(120);
+    zoom.set_tooltip_text(Some("Icon size"));
+    zoom.set_visible(false);
+    footer.append(&zoom);
     footer.append(&types);
     footer.append(&cancel);
     footer.append(&accept);
@@ -524,6 +552,7 @@ pub fn open(
 
     let sheet = gtk::Box::new(gtk::Orientation::Vertical, 0);
     sheet.add_css_class("fm-sheet");
+    sheet.add_css_class("fm-intro");
     sheet.set_overflow(gtk::Overflow::Hidden);
     sheet.set_hexpand(true);
     sheet.append(&pathbar);
@@ -545,6 +574,7 @@ pub fn open(
     let bp = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 760sp").expect("breakpoint"));
     bp.add_setter(&side, "visible", Some(&false.to_value()));
     bp.add_setter(&size_col, "visible", Some(&false.to_value()));
+    bp.add_setter(&options_btn, "visible", Some(&false.to_value()));
     bp.add_setter(&title, "visible", Some(&false.to_value()));
     bp.add_setter(&nav_box, "visible", Some(&false.to_value()));
     bp.add_setter(&header, "decoration-layout", Some(&":close".to_value()));
@@ -596,6 +626,9 @@ pub fn open(
         places,
         rows: RefCell::default(),
         location,
+        zoom,
+        options: gio::SimpleActionGroup::new(),
+        sort_cols: [name_col, size_col, mod_col],
         path_stack,
         search,
         name,
@@ -613,6 +646,8 @@ pub fn open(
         this.view_btns[i].set_active(true);
     }
     this.wire(&cancel, &new_folder);
+    this.wire_options(&options_btn);
+    motion::smooth_scroll(&this.window);
     this.fill_places();
 
     // Where to start: the app's suggestion, else the last folder used, else Home.
@@ -750,6 +785,7 @@ impl Chooser {
         self.filter_model.connect_items_changed(move |_, _, _, _| {
             if let Some(c) = m() {
                 c.update_empty();
+                c.update();
                 c.focus_first_row();
             }
         });
@@ -818,43 +854,25 @@ impl Chooser {
         });
 
         let m = me.clone();
-        self.location.connect_activate(move |e| {
-            let Some(c) = m() else { return };
-            let t = e.text().to_string();
-            let p = if let Some(rest) = t.strip_prefix('~') {
-                glib::home_dir().join(rest.trim_start_matches('/'))
-            } else {
-                PathBuf::from(t.trim())
-            };
-            if p.is_dir() {
-                c.go(Place::Folder(p), true);
-                c.path_stack.set_visible_child_name("crumbs");
-                c.focus_view();
-            } else if p.is_file()
-                && let Some(dir) = p.parent().map(Path::to_path_buf)
-            {
-                // A pasted file path: pick it (or, saving, use its name there).
-                match c.req.mode {
-                    Mode::Open { directory: false, .. } => {
-                        let _ = c.state.db.record_file(&p);
-                        let uris = vec![gio::File::for_path(&p).uri().to_string()];
-                        c.finish(Answer::Picked { uris, filter: c.current_filter() });
-                    }
-                    Mode::Save { .. } => {
-                        c.go(Place::Folder(dir), true);
-                        c.path_stack.set_visible_child_name("crumbs");
-                        if let Some(n) = p.file_name() {
-                            c.name.set_text(&n.to_string_lossy());
-                        }
-                        c.accept();
-                    }
-                    _ => e.add_css_class("error"),
-                }
-            } else {
-                e.add_css_class("error");
+        self.crumbs.set_on_edit(move || {
+            if let Some(c) = m() {
+                c.edit_location();
             }
         });
-        self.location.connect_changed(|e| e.remove_css_class("error"));
+        let (m, m2, m3) = (me.clone(), me.clone(), me.clone());
+        self.location.set_hooks(Hooks {
+            cwd: Box::new(move || m().and_then(|c| c.folder())),
+            go: Box::new(move |p| {
+                if let Some(c) = m2() {
+                    c.go_typed(p);
+                }
+            }),
+            leave: Box::new(move |refocus| {
+                if let Some(c) = m3() {
+                    c.leave_location(refocus);
+                }
+            }),
+        });
 
         let m = me.clone();
         self.name.connect_changed(move |e| {
@@ -915,6 +933,7 @@ impl Chooser {
         col.append(&note);
         let pop = gtk::Popover::new();
         pop.set_child(Some(&col));
+        motion::pop_in(&pop);
         new_folder.set_popover(Some(&pop));
         let e2 = entry.clone();
         pop.connect_show(move |_| {
@@ -968,9 +987,7 @@ impl Chooser {
             let ctrl = mods.contains(M::CONTROL_MASK);
             let alt = mods.contains(M::ALT_MASK);
             match key {
-                Key::Escape if c.path_stack.visible_child_name().as_deref() == Some("entry") => {
-                    c.path_stack.set_visible_child_name("crumbs");
-                }
+                Key::Escape if c.path_stack.visible_child_name().as_deref() == Some("entry") => c.leave_location(true),
                 Key::Escape if !c.search.text().is_empty() => {
                     c.search.set_text("");
                     c.focus_view();
@@ -985,11 +1002,7 @@ impl Chooser {
                 Key::_3 if ctrl => c.view_btns[2].set_active(true),
                 Key::_4 if ctrl => c.view_btns[3].set_active(true),
                 Key::l | Key::L if ctrl => c.edit_location(),
-                Key::h | Key::H if ctrl => {
-                    c.show_hidden.set(!c.show_hidden.get());
-                    c.columns.set_show_hidden(c.show_hidden.get());
-                    c.refilter();
-                }
+                Key::h | Key::H if ctrl => c.options.activate_action("hidden", None),
                 Key::Left if alt => c.step(true),
                 Key::Right if alt => c.step(false),
                 Key::Up if alt => c.up(),
@@ -1071,6 +1084,7 @@ impl Chooser {
         }
         self.where_col.set_visible(self.searching.get());
         self.views.set_visible_child_name(&v);
+        self.zoom.set_visible(v == "grid");
         self.fill_gallery();
         self.update();
         self.update_empty();
@@ -1251,12 +1265,148 @@ impl Chooser {
         }
     }
 
+    /// Turn the breadcrumbs into an entry with the path in it.
     fn edit_location(&self) {
-        let cur = self.folder().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        self.location.set_text(&if cur.ends_with('/') { cur } else { format!("{cur}/") });
         self.path_stack.set_visible_child_name("entry");
-        self.location.grab_focus();
-        self.location.set_position(-1);
+        self.location.begin(self.folder().as_deref());
+    }
+
+    /// Back to the breadcrumbs; with `refocus`, the keyboard goes to the files.
+    fn leave_location(&self, refocus: bool) {
+        self.location.close();
+        self.path_stack.set_visible_child_name("crumbs");
+        if refocus {
+            self.focus_view();
+        }
+    }
+
+    /// Go to a path that was typed or pasted.
+    fn go_typed(self: &Rc<Self>, p: PathBuf) {
+        if p.is_dir() {
+            self.go(Place::Folder(p), true);
+            self.leave_location(true);
+            return;
+        }
+        let Some(dir) = p.parent().map(Path::to_path_buf).filter(|_| p.is_file()) else {
+            return self.location.reject();
+        };
+        // A file: pick it (or, saving, use its name there).
+        match self.req.mode {
+            Mode::Open { directory: false, .. } => {
+                let _ = self.state.db.record_file(&p);
+                let uris = vec![gio::File::for_path(&p).uri().to_string()];
+                self.finish(Answer::Picked { uris, filter: self.current_filter() });
+            }
+            Mode::Save { .. } => {
+                self.go(Place::Folder(dir), true);
+                self.leave_location(false);
+                if let Some(n) = p.file_name() {
+                    self.name.set_text(&n.to_string_lossy());
+                }
+                self.accept();
+            }
+            _ => self.location.reject(),
+        }
+    }
+
+    // ---- options -------------------------------------------------------------
+
+    /// The options menu (sorting, hidden files) and the icon size. Sorting is
+    /// the list's own, so its headers and this menu always agree, and the
+    /// other views follow. All of it is remembered.
+    fn wire_options(self: &Rc<Self>, button: &gtk::MenuButton) {
+        let saved = self.state.db.window_state("chooser_sort").unwrap_or_default();
+        let (key, order) = saved.split_once(' ').unwrap_or(("name", "ascending"));
+        let key = if SORT_KEYS.contains(&key) { key } else { "name" };
+        let order = if order == "descending" { order } else { "ascending" };
+        let radio = |name: &str, now: &str| {
+            let a = gio::SimpleAction::new_stateful(name, Some(glib::VariantTy::STRING), &now.to_variant());
+            self.options.add_action(&a);
+            a
+        };
+        let (sort, dir) = (radio("sort", key), radio("order", order));
+        for a in [&sort, &dir] {
+            let w = Rc::downgrade(self);
+            a.connect_activate(move |a, v| {
+                if let (Some(c), Some(v)) = (w.upgrade(), v) {
+                    a.set_state(v);
+                    c.apply_sort();
+                }
+            });
+        }
+        let hidden = gio::SimpleAction::new_stateful("hidden", None, &self.show_hidden.get().to_variant());
+        let w = Rc::downgrade(self);
+        hidden.connect_activate(move |a, _| {
+            let Some(c) = w.upgrade() else { return };
+            let on = !c.show_hidden.get();
+            a.set_state(&on.to_variant());
+            c.show_hidden.set(on);
+            c.columns.set_show_hidden(on);
+            c.refilter();
+        });
+        self.options.add_action(&hidden);
+        self.window.insert_action_group("chooser", Some(&self.options));
+        self.apply_sort();
+        // A click on a list header.
+        if let Some(s) = self.view.sorter().and_downcast::<gtk::ColumnViewSorter>() {
+            let w = Rc::downgrade(self);
+            s.connect_changed(move |s, _| {
+                let Some(c) = w.upgrade() else { return };
+                let Some(i) = c.sort_cols.iter().position(|col| Some(col) == s.primary_sort_column().as_ref()) else {
+                    return;
+                };
+                let order =
+                    if s.primary_sort_order() == gtk::SortType::Descending { "descending" } else { "ascending" };
+                sort.set_state(&SORT_KEYS[i].to_variant());
+                dir.set_state(&order.to_variant());
+                let _ = c.state.db.set_window_state("chooser_sort", &format!("{} {order}", SORT_KEYS[i]));
+            });
+        }
+
+        let menu = gio::Menu::new();
+        let section = |title: Option<&str>, items: &[(&str, &str)]| {
+            let m = gio::Menu::new();
+            for (label, action) in items {
+                m.append(Some(label), Some(action));
+            }
+            menu.append_section(title, &m);
+        };
+        section(
+            Some("Sort by"),
+            &[("Name", "chooser.sort::name"), ("Size", "chooser.sort::size"), ("Modified", "chooser.sort::modified")],
+        );
+        section(None, &[("Ascending", "chooser.order::ascending"), ("Descending", "chooser.order::descending")]);
+        section(None, &[("Show hidden files", "chooser.hidden")]);
+        button.set_menu_model(Some(&menu));
+        if let Some(p) = button.popover() {
+            p.set_has_arrow(false);
+            motion::pop_in(&p);
+        }
+
+        let size = self.state.db.window_state("chooser_zoom").and_then(|v| v.parse::<i32>().ok());
+        if let Some(px) = size {
+            self.grid.set_icon_size(px);
+        }
+        self.zoom.set_value(self.grid.icon_size() as f64);
+        let w = Rc::downgrade(self);
+        self.zoom.connect_value_changed(move |z| {
+            if let Some(c) = w.upgrade() {
+                c.grid.set_icon_size(z.value() as i32);
+                let _ = c.state.db.set_window_state("chooser_zoom", &c.grid.icon_size().to_string());
+            }
+        });
+    }
+
+    fn apply_sort(&self) {
+        let state = |n: &str| self.options.action_state(n).and_then(|v| v.str().map(str::to_string));
+        let i = state("sort").and_then(|k| SORT_KEYS.iter().position(|s| *s == k)).unwrap_or(0);
+        let order = match state("order").as_deref() {
+            Some("descending") => gtk::SortType::Descending,
+            _ => gtk::SortType::Ascending,
+        };
+        // Clear it first: an earlier column would stay on as a second key, arrow and all.
+        self.view.sort_by_column(None, order);
+        self.view.sort_by_column(Some(&self.sort_cols[i]), order);
     }
 
     fn fill_places(self: &Rc<Self>) {
@@ -1357,6 +1507,15 @@ impl Chooser {
 
     fn go(self: &Rc<Self>, to: Place, record: bool) {
         let from = self.place.replace(to.clone());
+        // Deeper comes in from the right, back up from the left.
+        motion::play(
+            &self.list_stack,
+            match (&from, &to) {
+                (Place::Folder(a), Place::Folder(b)) if a == b => "fm-play-fade",
+                (Place::Folder(a), Place::Folder(b)) if a.starts_with(b) => "fm-play-back",
+                _ => "fm-play-fwd",
+            },
+        );
         if record && from != to {
             self.back.borrow_mut().push(from);
             self.forward.borrow_mut().clear();
@@ -1544,7 +1703,11 @@ impl Chooser {
             _ if self.searching.get() => {
                 results_text(self.results.n_items(), self.search_run.borrow().is_some(), self.truncated.get())
             }
-            _ => String::new(),
+            _ if self.shown_view() == "column" => String::new(),
+            _ => {
+                let bytes: i64 = sel.iter().filter(|i| !is_dir(i)).map(|i| i.size()).sum();
+                super::pane::status_text(self.selection.n_items(), sel.len() as u32, bytes)
+            }
         });
         self.nav[0].set_sensitive(!self.back.borrow().is_empty());
         self.nav[1].set_sensitive(!self.forward.borrow().is_empty());

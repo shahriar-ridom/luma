@@ -698,6 +698,7 @@ impl Sidebar {
     fn attach_menu(row: &gtk::ListBoxRow, items: MenuItems) {
         let pop = gtk::Popover::new();
         pop.set_has_arrow(false);
+        crate::ui::motion::pop_in(&pop);
         pop.set_parent(row);
         row.connect_destroy({
             let pop = pop.clone();

@@ -30,7 +30,9 @@ use crate::ui::{
     file_list::{FileList, SortKey},
     gallery_view::GalleryView,
     interact::{self, ItemCtx},
+    motion,
     operations::OpsUi,
+    path_entry::{Hooks, PathEntry},
     preview::Target,
 };
 
@@ -82,7 +84,7 @@ pub struct Pane {
     stack: gtk::Stack,
     breadcrumb: Breadcrumb,
     path_stack: gtk::Stack,
-    path_entry: gtk::Entry,
+    path_entry: Rc<PathEntry>,
     zoom: gtk::Scale,
     status: gtk::Label,
     /// Shown over the view when the folder (or the filter) leaves nothing to show.
@@ -109,27 +111,6 @@ pub struct Pane {
     me: Weak<Pane>,
 }
 
-/// Turn what was typed in the location bar into a path: `~` is the home
-/// folder, `file://` URIs are accepted, and relative paths are taken from `cwd`.
-fn resolve_location(text: &str, cwd: Option<&Path>) -> PathBuf {
-    let t = text.trim();
-    if t.starts_with("file://")
-        && let Some(p) = gio::File::for_uri(t).path()
-    {
-        return p;
-    }
-    let home = glib::home_dir;
-    let p = match t.strip_prefix('~') {
-        Some("") => home(),
-        Some(rest) if rest.starts_with('/') => home().join(rest.trim_start_matches('/')),
-        _ => PathBuf::from(t),
-    };
-    match cwd {
-        Some(c) if p.is_relative() => c.join(p),
-        _ => p,
-    }
-}
-
 /// Content type of a file, read off the main thread.
 async fn content_type_of(path: &Path) -> String {
     let f = gio::File::for_path(path);
@@ -145,7 +126,7 @@ async fn content_type_of(path: &Path) -> String {
 /// Stats files, so call it off the main thread.
 /// The status line: "No items", "1 item", "12 items", or with a selection
 /// "3 of 12 selected · 18.4 MB" (the size only when files are selected).
-fn status_text(total: u32, selected: u32, bytes: i64) -> String {
+pub(crate) fn status_text(total: u32, selected: u32, bytes: i64) -> String {
     if selected > 0 {
         let size = if bytes > 0 { format!(" · {}", filesystem::human_size(bytes)) } else { String::new() };
         return format!("{selected} of {total} selected{size}");
@@ -213,7 +194,7 @@ impl Pane {
 
         let stack = gtk::Stack::new();
         stack.set_transition_type(gtk::StackTransitionType::Crossfade);
-        stack.set_transition_duration(120);
+        stack.set_transition_duration(180);
         // Only the visible view counts toward the minimum size (the gallery is tall).
         stack.set_vhomogeneous(false);
         stack.set_hhomogeneous(false);
@@ -266,17 +247,25 @@ impl Pane {
         stack.add_controller(interact::drop_target(ctx.on_drop.clone(), move || w.upgrade().and_then(|p| p.cur_dir())));
 
         // ---- location bar --------------------------------------------------
-        let path_entry = gtk::Entry::new();
-        path_entry.set_hexpand(true);
+        // Files too: entering one shows it in its folder.
+        let path_entry = PathEntry::new(true);
         let w = weak.clone();
         let breadcrumb = Breadcrumb::new(move |p| {
             if let Some(pane) = w.upgrade() {
                 pane.navigate(p);
             }
         });
+        let w = weak.clone();
+        breadcrumb.set_on_edit(move || {
+            if let Some(pane) = w.upgrade() {
+                pane.focus_location();
+            }
+        });
         let path_stack = gtk::Stack::new();
+        path_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+        path_stack.set_transition_duration(160);
         path_stack.add_named(&breadcrumb.widget, Some("crumbs"));
-        path_stack.add_named(&path_entry, Some("entry"));
+        path_stack.add_named(&path_entry.entry, Some("entry"));
         path_stack.set_hexpand(true);
         let path_bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         path_bar.set_margin_start(8);
@@ -286,33 +275,20 @@ impl Pane {
         path_bar.append(&path_stack);
         path_bar.add_css_class("pane-pathbar");
 
-        let w = weak.clone();
-        path_entry.connect_activate(move |e| {
-            let Some(p) = w.upgrade() else { return };
-            let path = resolve_location(e.text().as_str(), p.cur_dir().as_deref());
-            let e = e.clone();
-            glib::spawn_future_local(async move {
-                if filesystem::is_dir_async(&path).await {
-                    p.navigate(path);
-                } else {
-                    e.add_css_class("error");
-                    glib::timeout_add_local_once(Duration::from_millis(800), move || e.remove_css_class("error"));
+        let (w, w2, w3) = (weak.clone(), weak.clone(), weak.clone());
+        path_entry.set_hooks(Hooks {
+            cwd: Box::new(move || w.upgrade().and_then(|p| p.cur_dir())),
+            go: Box::new(move |path| {
+                if let Some(p) = w2.upgrade() {
+                    p.go_typed(path);
                 }
-            });
-        });
-        // Escape leaves the entry without navigating.
-        let esc = gtk::EventControllerKey::new();
-        let w = weak.clone();
-        esc.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape {
-                if let Some(p) = w.upgrade() {
-                    p.leave_location();
+            }),
+            leave: Box::new(move |refocus| {
+                if let Some(p) = w3.upgrade() {
+                    p.leave_location(refocus);
                 }
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
+            }),
         });
-        path_entry.add_controller(esc);
 
         // ---- status row ----------------------------------------------------
         let status = gtk::Label::new(None);
@@ -563,19 +539,41 @@ impl Pane {
         self.list.set_query(q);
         self.update_status();
     }
+    /// Turn the breadcrumbs into an entry with the path in it.
     pub fn focus_location(&self) {
         self.path_stack.set_visible_child_name("entry");
-        self.path_entry.grab_focus();
+        self.path_entry.begin(self.cur_dir().as_deref());
     }
-    /// Back to the breadcrumbs, dropping whatever was typed, focus to the files.
-    fn leave_location(&self) {
-        if let Some(d) = self.cur_dir() {
-            self.path_entry.set_text(&d.to_string_lossy());
-        }
+    /// Back to the breadcrumbs, dropping whatever was typed; with `refocus`,
+    /// the keyboard goes back to the files.
+    fn leave_location(&self, refocus: bool) {
         self.path_stack.set_visible_child_name("crumbs");
-        if let Some(v) = self.stack.visible_child() {
+        if refocus && let Some(v) = self.stack.visible_child() {
             v.child_focus(gtk::DirectionType::TabForward);
         }
+    }
+    /// Go to a path that was typed: into a folder, or to a file in its folder.
+    fn go_typed(self: &Rc<Self>, path: PathBuf) {
+        let this = self.clone();
+        glib::spawn_future_local(async move {
+            if filesystem::is_dir_async(&path).await {
+                this.leave_location(true);
+                return this.navigate(path);
+            }
+            let f = gio::File::for_path(&path);
+            let exists = f
+                .query_info_future("standard::type", gio::FileQueryInfoFlags::NONE, glib::Priority::DEFAULT)
+                .await
+                .is_ok();
+            match (path.parent(), path.file_name()) {
+                (Some(dir), Some(name)) if exists => {
+                    *this.pending_select.borrow_mut() = Some(name.to_string_lossy().into_owned());
+                    this.leave_location(true);
+                    this.navigate(dir.to_path_buf());
+                }
+                _ => this.path_entry.reject(),
+            }
+        });
     }
     pub fn select_all(&self) {
         self.list.selection.select_all();
@@ -631,28 +629,17 @@ impl Pane {
 
     /// Play the arrival animation on the view stack (CSS keyframes).
     fn play_nav_animation(&self) {
-        let class = match self.nav_anim.get() {
-            NavAnim::Forward => "fm-nav-fwd",
-            NavAnim::Back => "fm-nav-back",
-            NavAnim::Fade => "fm-nav-fade",
+        let name = match self.nav_anim.replace(NavAnim::Fade) {
+            NavAnim::Forward => "fm-play-fwd",
+            NavAnim::Back => "fm-play-back",
+            NavAnim::Fade => "fm-play-fade",
         };
-        for c in ["fm-nav-fwd", "fm-nav-back", "fm-nav-fade"] {
-            self.stack.remove_css_class(c);
-        }
-        let stack = self.stack.clone();
-        // Re-adding on the next frame lets GTK restart the animation.
-        glib::idle_add_local_once(move || {
-            stack.add_css_class(class);
-            let s = stack.clone();
-            glib::timeout_add_local_once(Duration::from_millis(300), move || s.remove_css_class(class));
-        });
-        self.nav_anim.set(NavAnim::Fade);
+        motion::play(&self.stack, name);
     }
 
     fn load_trash(self: &Rc<Self>) {
         self.play_nav_animation();
         let path = PathBuf::from(TRASH_URI);
-        self.path_entry.set_text("");
         self.breadcrumb.set_path(&path);
         self.path_stack.set_visible_child_name("crumbs");
         if let Some(m) = self.monitor.take() {
@@ -680,8 +667,6 @@ impl Pane {
             self.stack.set_visible_child_name(&view);
             self.zoom.set_visible(view == "grid");
         }
-        self.play_nav_animation();
-        self.path_entry.set_text(&path.to_string_lossy());
         self.breadcrumb.set_path(&path);
         self.path_stack.set_visible_child_name("crumbs");
         *self.list.dir.borrow_mut() = path.clone();
@@ -710,7 +695,15 @@ impl Pane {
         glib::spawn_future_local(async move {
             let dir = gio::File::for_path(&path);
             let t = this.token.clone();
+            // The files slide in, not the empty view before them.
+            let arrived = Cell::new(false);
+            let arrive = || {
+                if !arrived.replace(true) {
+                    this.play_nav_animation();
+                }
+            };
             let r = filesystem::load_dir(&dir, &t, id, |batch| {
+                arrive();
                 let items: Vec<glib::Object> = batch.into_iter().map(Into::into).collect();
                 this.list.store.extend_from_slice(&items);
             })
@@ -718,6 +711,7 @@ impl Pane {
             if !this.token.is_current(id) {
                 return;
             }
+            arrive();
             this.loading.set(false);
             match r {
                 Ok(()) => {
@@ -1094,8 +1088,7 @@ impl Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_location, status_text};
-    use std::path::{Path, PathBuf};
+    use super::status_text;
 
     #[test]
     fn status_line() {
@@ -1104,18 +1097,5 @@ mod tests {
         assert_eq!(status_text(12, 0, 0), "12 items");
         assert_eq!(status_text(12, 2, 0), "2 of 12 selected");
         assert!(status_text(12, 3, 18_400_000).starts_with("3 of 12 selected · "));
-    }
-
-    #[test]
-    fn location_bar_paths() {
-        let home = gtk::glib::home_dir();
-        let cwd = Path::new("/srv/data");
-        assert_eq!(resolve_location("~", Some(cwd)), home);
-        assert_eq!(resolve_location(" ~/Documents ", Some(cwd)), home.join("Documents"));
-        assert_eq!(resolve_location("/etc", Some(cwd)), PathBuf::from("/etc"));
-        assert_eq!(resolve_location("sub/dir", Some(cwd)), cwd.join("sub/dir"));
-        assert_eq!(resolve_location("file:///tmp/a%20b", Some(cwd)), PathBuf::from("/tmp/a b"));
-        // "~user" is not expanded; it is just a relative name.
-        assert_eq!(resolve_location("~bob", Some(cwd)), cwd.join("~bob"));
     }
 }

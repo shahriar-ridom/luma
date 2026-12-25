@@ -195,6 +195,7 @@ pub fn show(parent: &gtk::Window, root: PathBuf, app: Rc<AppState>, on_open: Rc<
     tv.set_content(Some(&body));
     tv.add_bottom_bar(&foot);
     let win = adw::Window::builder().transient_for(parent).default_width(780).default_height(680).content(&tv).build();
+    crate::ui::motion::smooth_scroll(&win);
     win.set_title(Some("Search"));
 
     let sync_where = {
@@ -336,6 +337,7 @@ pub fn show(parent: &gtk::Window, root: PathBuf, app: Rc<AppState>, on_open: Rc<
         let col = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let items = app2.db.search_history(12).unwrap_or_default();
         let pop = gtk::Popover::new();
+        crate::ui::motion::pop_in(&pop);
         if items.is_empty() {
             col.append(&gtk::Label::new(Some("No searches yet")));
         }

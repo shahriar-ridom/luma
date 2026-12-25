@@ -6,16 +6,17 @@
 //! removed whatever happens.
 
 use std::{
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use crate::core::convert::{self, Family, Options, Tool};
+use crate::core::convert::{self, Copy, Family, Options, Source, Tool};
 use crate::services::document::{self, DocError};
 
 /// Long enough for a feature film; Cancel is always there.
@@ -85,7 +86,14 @@ pub fn run(
         let name = item.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let status = if items.len() > 1 { format!("{} of {} · {name}", i + 1, items.len()) } else { name.clone() };
         progress(i as f64 / n, status.clone());
-        let part = |f: f64| progress((i as f64 + f.clamp(0.0, 1.0)) / n, status.clone());
+        let started = Instant::now();
+        let part = |f: f64| {
+            let status = match convert::time_left(started.elapsed().as_secs_f64(), f) {
+                Some(left) => format!("{left} · {status}"),
+                None => status.clone(),
+            };
+            progress((i as f64 + f.clamp(0.0, 1.0)) / n, status);
+        };
         let Some(dir) = dest.map(Path::to_path_buf).or_else(|| item.path.parent().map(Path::to_path_buf)) else {
             continue;
         };
@@ -242,26 +250,54 @@ fn largest_fitting(
     Ok(found)
 }
 
-/// Length of a video or audio file in seconds.
-fn duration(input: &Path, cancel: &AtomicBool) -> Option<f64> {
+/// Length and codecs of a video or audio file.
+fn probe(input: &Path, cancel: &AtomicBool) -> Source {
     let mut cmd = Command::new("ffprobe");
-    cmd.args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"]).arg(input);
-    let out = document::run_lines(cmd, "FFmpeg", cancel, Duration::from_secs(60), 4096, None).ok()?;
-    String::from_utf8_lossy(&out.stdout).trim().parse().ok().filter(|d: &f64| *d > 0.0)
+    cmd.args(convert::PROBE_ARGS).arg(input);
+    document::run_lines(cmd, "FFmpeg", cancel, Duration::from_secs(60), 256 * 1024, None)
+        .map(|out| convert::parse_probe(&out.stdout))
+        .unwrap_or_default()
 }
 
 fn media(input: &Path, out: &Path, opts: &Options, cancel: &AtomicBool, part: &dyn Fn(f64)) -> Result<(), String> {
-    let total = duration(input, cancel);
-    if let (Some(bytes), Some(d)) = (opts.max_bytes, total)
+    let src = probe(input, cancel);
+    if let (Some(bytes), Some(d)) = (opts.max_bytes, src.duration)
         && opts.format.family == Family::Video
         && convert::video_kbps_for(bytes, d, if opts.drop_audio { 0 } else { opts.audio_kbps.min(128) }).is_none()
     {
         return Err("can't get this video that small".into());
     }
+    let copy = convert::copyable(input, &src, opts);
+    let result = ffmpeg(input, out, opts, src.duration, copy, cancel, part);
+    // Some streams can't move to another container after all (broken
+    // timestamps, say): encode those files.
+    if result.is_err() && copy != Copy::default() && !cancel.load(Ordering::Relaxed) {
+        return ffmpeg(input, out, opts, src.duration, Copy::default(), cancel, part);
+    }
+    result
+}
+
+fn ffmpeg(
+    input: &Path,
+    out: &Path,
+    opts: &Options,
+    total: Option<f64>,
+    copy: Copy,
+    cancel: &AtomicBool,
+    part: &dyn Fn(f64),
+) -> Result<(), String> {
     let done = Arc::new(Mutex::new(0.0f64));
     let d = done.clone();
     let mut cmd = Command::new("ffmpeg");
-    cmd.args(convert::ffmpeg_args(input, out, opts, total));
+    cmd.args(convert::ffmpeg_args(input, out, opts, total, copy));
+    // Encoding takes every core: let the desktop go first, so it stays smooth.
+    // SAFETY: `nice` is a plain system call, safe between fork and exec.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::nice(10);
+            Ok(())
+        });
+    }
     let on_line: document::LineFn = Box::new(move |l| {
         if let Some(t) = convert::ffmpeg_progress(l) {
             *d.lock().unwrap_or_else(|e| e.into_inner()) = t;
@@ -279,7 +315,7 @@ fn media(input: &Path, out: &Path, opts: &Options, cancel: &AtomicBool, part: &d
             if let Some(t) = total {
                 part(*done.lock().unwrap_or_else(|e| e.into_inner()) / t);
             }
-            std::thread::sleep(Duration::from_millis(200));
+            std::thread::sleep(Duration::from_millis(80));
         }
         h.join().unwrap_or_else(|_| Err(DocError::Failed("FFmpeg stopped unexpectedly".into())))
     });
@@ -414,6 +450,40 @@ mod tests {
             }
         }
         assert_eq!(seen.lock().unwrap().last(), Some(&1.0));
+    }
+
+    #[test]
+    fn a_new_container_keeps_the_streams() {
+        if !installed(Tool::Ffmpeg) {
+            return;
+        }
+        let d = tmp("copy");
+        let src = d.join("clip.mkv");
+        let ok = Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=25:duration=2"])
+            .args(["-f", "lavfi", "-i", "sine=duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+            .arg(&src)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return;
+        }
+        let packets = |p: &Path| {
+            let out = Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(p)
+                .args(["-map", "0:v", "-c", "copy", "-bsf:v", "h264_mp4toannexb", "-f", "md5", "-"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            out.stdout
+        };
+        let o = Options::new(convert::format("mp4").unwrap());
+        let item = [Item { path: src.clone(), family: Family::Video }];
+        let r = run(&item, &o, None, &AtomicBool::new(false), &|_, _| {});
+        assert!(r.failed.is_empty(), "{:?}", r.failed);
+        assert_eq!(probe(&r.made[0], &AtomicBool::new(false)).video, [("h264".into(), "yuv420p".into())]);
+        assert_eq!(packets(&src), packets(&r.made[0]), "the picture was encoded again");
     }
 
     #[test]

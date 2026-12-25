@@ -259,6 +259,12 @@ pub fn dbus_service(name: &str, exec: &Path, args: &str) -> String {
     format!("{MARKER}\n[D-BUS Service]\nName={name}\nExec={} {args}\n", exec_arg(exec))
 }
 
+/// The program a service file from `dbus_service` starts.
+pub fn service_program(text: &str) -> Option<PathBuf> {
+    let exec = text.lines().find_map(|l| l.strip_prefix("Exec="))?;
+    shell_words::split(exec).ok()?.into_iter().next().map(PathBuf::from)
+}
+
 /// Contents of `luma.portal`, the file `xdg-desktop-portal` finds backends by.
 /// No `UseIn=`: it is only used where a portals.conf picks it.
 pub fn portal_file() -> String {
@@ -296,6 +302,14 @@ pub fn is_ours(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn service_files_name_their_program() {
+        for p in ["/usr/bin/luma", "/home/me/My Apps/luma $1.AppImage"] {
+            assert_eq!(service_program(&dbus_service("a.b", Path::new(p), "--portal")), Some(PathBuf::from(p)));
+        }
+        assert_eq!(service_program("[D-BUS Service]\n"), None);
+    }
 
     #[test]
     fn default_is_set_and_the_rest_kept() {

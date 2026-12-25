@@ -72,12 +72,17 @@ impl Env {
         .find(|p| p.is_file())
     }
 
+    /// The service file a package installed for `name`, if any.
+    fn system_service(&self, name: &str) -> Option<PathBuf> {
+        (self.data_dirs.iter().cloned())
+            .chain([PathBuf::from("/usr/share"), PathBuf::from("/usr/local/share")])
+            .map(|d| d.join("dbus-1/services").join(format!("{name}.service")))
+            .find(|p| p.is_file())
+    }
+
     /// Whether some services folder already starts `name` on demand.
     fn service_known(&self, name: &str) -> bool {
-        std::iter::once(self.data_home.clone())
-            .chain(self.data_dirs.iter().cloned())
-            .chain([PathBuf::from("/usr/share"), PathBuf::from("/usr/local/share")])
-            .any(|d| d.join("dbus-1/services").join(format!("{name}.service")).is_file())
+        self.user_services().join(format!("{name}.service")).is_file() || self.system_service(name).is_some()
     }
 }
 
@@ -171,6 +176,40 @@ fn ensure_desktop_entry(env: &Env) -> Result<(), String> {
         let _ = Command::new(prog).arg(&dir).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
     Ok(())
+}
+
+/// Bring the service files Luma wrote for this user up to date.
+///
+/// They name one program and win over a package's own. Written by a copy that
+/// ran from a download or a build folder, they went on starting that copy
+/// after Luma was installed or updated: Open and Save dialogs stayed at the
+/// old version for good. Files Luma didn't write are left alone.
+pub fn refresh_services() {
+    if let Ok(exe) = exe()
+        && refresh_services_in(&Env::current(), &exe)
+    {
+        reload_bus();
+    }
+}
+
+/// `refresh_services` for the Luma at `exe`; whether anything changed.
+fn refresh_services_in(env: &Env, exe: &Path) -> bool {
+    let mut changed = false;
+    for (name, args) in [(PORTAL_BUS_NAME, "--portal"), (FILE_MANAGER1, "--gapplication-service")] {
+        let path = env.user_services().join(format!("{name}.service"));
+        let Some(text) = fs::read_to_string(&path).ok().filter(|t| da::is_ours(t)) else { continue };
+        let Some(named) = da::service_program(&text).filter(|p| p != exe) else { continue };
+        // Only the installed Luma takes over from another copy that still
+        // works, or trying out a build would switch the dialogs to it.
+        let packaged = env.system_service(PORTAL_BUS_NAME).and_then(|p| fs::read_to_string(p).ok());
+        let installed = packaged.as_deref().and_then(da::service_program).as_deref() == Some(exe);
+        if installed && name == PORTAL_BUS_NAME {
+            changed |= fs::remove_file(&path).is_ok();
+        } else if installed || !named.is_file() {
+            changed |= write(&path, &da::dbus_service(name, exe, args)).is_ok();
+        }
+    }
+    changed
 }
 
 /// Make Luma open folders and answer "Show in folder" (`on`), or hand both
@@ -388,5 +427,66 @@ pub fn install_portal_file() -> Result<(), String> {
         // pkexec: 126 = the password dialog was dismissed, 127 = not authorised.
         Some(126) | Some(127) => Err("Setup was cancelled.".into()),
         _ => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A user's and a system's data folder, with Luma packaged at `/usr/bin/luma`.
+    fn env(name: &str) -> Env {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/test-tmp/default-fm").join(name);
+        let _ = fs::remove_dir_all(&root);
+        let sys = root.join("sys/dbus-1/services");
+        fs::create_dir_all(&sys).unwrap();
+        fs::create_dir_all(root.join("user/dbus-1/services")).unwrap();
+        fs::write(
+            sys.join(format!("{PORTAL_BUS_NAME}.service")),
+            format!("[D-BUS Service]\nName={PORTAL_BUS_NAME}\nExec=/usr/bin/luma --portal\n"),
+        )
+        .unwrap();
+        Env {
+            config_home: root.join("config"),
+            config_dirs: vec![],
+            data_home: root.join("user"),
+            data_dirs: vec![root.join("sys")],
+            desktops: vec![],
+            portal_dir: root.join("portals"),
+        }
+    }
+
+    #[test]
+    fn an_installed_luma_replaces_old_copies() {
+        let e = env("installed");
+        let (portal, fm) = (
+            e.user_services().join(format!("{PORTAL_BUS_NAME}.service")),
+            e.user_services().join(format!("{FILE_MANAGER1}.service")),
+        );
+        // A copy that still exists, as a build folder's would.
+        let old = std::env::current_exe().unwrap();
+        fs::write(&portal, da::dbus_service(PORTAL_BUS_NAME, &old, "--portal")).unwrap();
+        fs::write(&fm, da::dbus_service(FILE_MANAGER1, &old, "--gapplication-service")).unwrap();
+        // Another build doesn't take over while the old copy works.
+        assert!(!refresh_services_in(&e, Path::new("/tmp/build/luma")));
+        assert!(refresh_services_in(&e, Path::new("/usr/bin/luma")));
+        assert!(!portal.exists(), "the package's own file does the job");
+        let program = da::service_program(&fs::read_to_string(&fm).unwrap());
+        assert_eq!(program, Some(PathBuf::from("/usr/bin/luma")));
+        assert!(!refresh_services_in(&e, Path::new("/usr/bin/luma")), "nothing left to do");
+    }
+
+    #[test]
+    fn only_lumas_own_files_are_touched() {
+        let e = env("foreign");
+        let p = e.user_services().join(format!("{PORTAL_BUS_NAME}.service"));
+        let text = "[D-BUS Service]\nExec=/gone/luma --portal\n";
+        fs::write(&p, text).unwrap();
+        assert!(!refresh_services_in(&e, Path::new("/usr/bin/luma")));
+        assert_eq!(fs::read_to_string(&p).unwrap(), text);
+        // A copy that is gone is replaced by whichever Luma runs.
+        fs::write(&p, da::dbus_service(PORTAL_BUS_NAME, Path::new("/gone/luma"), "--portal")).unwrap();
+        assert!(refresh_services_in(&e, Path::new("/tmp/build/luma")));
+        assert!(fs::read_to_string(&p).unwrap().contains("Exec=/tmp/build/luma --portal"));
     }
 }

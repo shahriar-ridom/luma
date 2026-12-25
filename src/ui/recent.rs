@@ -154,6 +154,7 @@ fn fill(list: &gtk::Box, items: Vec<(PathBuf, i64)>, folder: bool, pop: &gtk::Po
 pub fn popover(state: Rc<AppState>, open_folder: Rc<dyn Fn(PathBuf)>, open_file: Rc<dyn Fn(PathBuf)>) -> gtk::Popover {
     let pop = gtk::Popover::new();
     pop.add_css_class("fm-recent");
+    crate::ui::motion::pop_in(&pop);
 
     let folders_btn = gtk::ToggleButton::with_label("Folders");
     let files_btn = gtk::ToggleButton::with_label("Files");

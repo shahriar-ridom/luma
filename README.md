@@ -144,7 +144,7 @@ Check by hand from **Main Menu → Check for Updates…**, or turn the daily che
 - **Tabs and Split View.** Tabs come back between sessions; `Ctrl+Shift+T` reopens a closed one. `F3` splits the window in two.
 - **Sidebar.** Home and your folders, **Favorites** (`Ctrl+D` to pin, drag to reorder), **Trash**, **Devices**, **Network**, **Google Drive** and **Tags**. `F9` hides it, and it folds away on narrow windows.
 - **Devices.** Every drive with files of its own, mounted or not, named by its label. Click one that isn't mounted to mount and open it.
-- **Location bar.** Click a part of the path to jump there, or press `Ctrl+L` and type (`~`, `~/…`, `file://` and relative paths work). Back and forward with `Alt+←` / `Alt+→` or the mouse's side buttons.
+- **Location bar.** Click a part of the path to jump there, or click the current folder, the empty space beside it, or press `Ctrl+L` to type, with folders suggested as you go (`~`, `~/…`, `file://` and relative paths work). Back and forward with `Alt+←` / `Alt+→` or the mouse's side buttons.
 - **Filter and Recent.** `Ctrl+F` filters the folder as you type. **Recent** lists folders and files by Today, Yesterday, This week and Earlier.
 
 ### Activity island
@@ -223,7 +223,7 @@ Administrator steps come from a fixed list, run through `pkexec`, and always sho
 ### Desktop integration
 
 - **Default file manager.** **Settings → General → Default file manager** makes Luma open folders and handle "Show in folder" (`org.freedesktop.FileManager1`). Turning it off puts your old one back.
-- **Open and Save dialogs.** **Settings → General → Open and Save dialogs** gives browsers, editors and other apps Luma's file chooser, through its own `xdg-desktop-portal` backend (`luma --portal`). It has the sidebar with all your drives, the path bar, the four views, search in the folder and everything below it, type filters, New Folder, and asks before replacing a file.
+- **Open and Save dialogs.** **Settings → General → Open and Save dialogs** gives browsers, editors and other apps Luma's file chooser, through its own `xdg-desktop-portal` backend (`luma --portal`). It has the sidebar with all your drives, the path bar, the four views, sorting, search in the folder and everything below it, type filters, New Folder, and asks before replacing a file.
 
 ### Settings and extensions
 

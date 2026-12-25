@@ -4,6 +4,15 @@ All notable changes are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.11.0] - 2026-12-25
+
+- Click the path to type one. The current folder's name and the empty space beside it turn into a text field (`Ctrl+L` still works); a click on a parent folder goes there as before. Folders are suggested as you type: `↑`/`↓` to choose, `Tab` to complete, `Enter` to go. A path to a file opens its folder with the file selected. The Open and Save dialog has the same field.
+- The Open and Save dialog has an options menu to sort by name, size or date and to show hidden files, a slider for the icon size, and shows how many items there are and how much is selected. It remembers the sorting and the icon size.
+- Converting videos is much faster. When the new format can hold the original picture and sound, they are copied instead of encoded again, which takes about a second and loses nothing. This needs Quality at 85% or more and no change of size or frame rate. Otherwise MP4, MOV and MKV encode about twice as fast as before, and WebM several times faster, though WebM files can come out larger.
+- Conversions show the time left, and leave the processor to other programs that need it.
+- Smoother movement: the mouse wheel glides, folders slide in when their files are there, menus grow out of their buttons, buttons give a little when pressed, and progress bars move evenly. All of it stays off when animations are turned off in the desktop's settings.
+- **Fixed:** Open and Save dialogs could stay at an old version of Luma for good. Turning them on from a copy in a download or build folder tied them to that copy, even after Luma was installed or updated. The installed Luma now takes over when it starts.
+
 ## [0.10.0] - 2026-12-22
 
 - The Open and Save dialog has the main window's four views: Icons, List, Columns and Gallery, in the header or with `Ctrl+1` to `Ctrl+4`. It opens in the view you used there last. Columns picks one file at a time; use another view to select several.

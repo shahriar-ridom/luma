@@ -365,12 +365,104 @@ pub fn video_kbps_for(bytes: u64, duration: f64, audio_kbps: u32) -> Option<u32>
     (video >= 50.0).then_some(video as u32)
 }
 
+/// What `ffprobe` says about a video or audio file.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Source {
+    /// Seconds; needed to aim for a file size and to show progress.
+    pub duration: Option<f64>,
+    /// Codec and pixel format of each video stream, cover art left out.
+    pub video: Vec<(String, String)>,
+    /// Codec of each audio stream.
+    pub audio: Vec<String>,
+}
+
+/// `ffprobe` arguments whose output `parse_probe` reads.
+pub const PROBE_ARGS: [&str; 6] = [
+    "-v",
+    "error",
+    "-show_entries",
+    "format=duration:stream=codec_type,codec_name,pix_fmt:stream_disposition=attached_pic",
+    "-of",
+    "json",
+];
+
+pub fn parse_probe(json: &[u8]) -> Source {
+    let v: serde_json::Value = serde_json::from_slice(json).unwrap_or_default();
+    let mut src = Source {
+        duration: v["format"]["duration"].as_str().and_then(|d| d.parse().ok()).filter(|d: &f64| *d > 0.0),
+        ..Default::default()
+    };
+    for st in v["streams"].as_array().into_iter().flatten() {
+        let text = |k: &str| st[k].as_str().unwrap_or_default().to_string();
+        match st["codec_type"].as_str() {
+            Some("video") if st["disposition"]["attached_pic"] != 1 => {
+                src.video.push((text("codec_name"), text("pix_fmt")));
+            }
+            Some("audio") => src.audio.push(text("codec_name")),
+            _ => {}
+        }
+    }
+    src
+}
+
+/// Which streams can go into the new file as they are. Copying takes a
+/// moment and loses nothing; encoding takes minutes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Copy {
+    pub video: bool,
+    pub audio: bool,
+}
+
+/// Streams are copied unless the options ask for something the original
+/// isn't: another size, frame rate or file size, or a lower quality than
+/// usual. Converting to the same format always encodes, as the point of that
+/// is to change the file.
+pub fn copyable(input: &Path, src: &Source, opts: &Options) -> Copy {
+    let ext = opts.format.ext;
+    let same = input.extension().is_some_and(|e| normalize_ext(&e.to_string_lossy()) == ext);
+    if same || opts.max_bytes.is_some() {
+        return Copy::default();
+    }
+    let video_fits = |(codec, pix): &(String, String)| match ext {
+        // What every player can show: 8-bit H.264.
+        "mp4" | "mov" => codec == "h264" && matches!(pix.as_str(), "yuv420p" | "yuvj420p"),
+        "webm" => matches!(codec.as_str(), "vp8" | "vp9" | "av1"),
+        "mkv" => matches!(codec.as_str(), "h264" | "hevc" | "av1" | "vp8" | "vp9" | "mpeg4" | "mpeg2video"),
+        _ => false,
+    };
+    let audio_fits = |codec: &String| match ext {
+        "mp4" | "mov" | "m4a" => codec == "aac",
+        "webm" => matches!(codec.as_str(), "opus" | "vorbis"),
+        "mkv" => matches!(codec.as_str(), "aac" | "mp3" | "opus" | "vorbis" | "flac" | "ac3" | "eac3" | "dts"),
+        "mp3" | "opus" | "flac" => codec == ext,
+        "ogg" => codec == "vorbis",
+        _ => false,
+    };
+    let usual = Options::new(opts.format);
+    Copy {
+        video: opts.resize == Resize::Original
+            && opts.fps.is_none()
+            && opts.quality >= usual.quality
+            && !src.video.is_empty()
+            && src.video.iter().all(video_fits),
+        // A song is converted to change its bit rate as often as its format;
+        // only the sound of a video is taken as it is.
+        audio: opts.audio_kbps >= usual.audio_kbps
+            && !src.video.is_empty()
+            && !src.audio.is_empty()
+            && src.audio.iter().all(audio_fits),
+    }
+}
+
 /// `ffmpeg` arguments for a video or audio conversion. `duration` (seconds)
 /// is needed only to aim for a file size.
-pub fn ffmpeg_args(input: &Path, output: &Path, opts: &Options, duration: Option<f64>) -> Vec<String> {
+pub fn ffmpeg_args(input: &Path, output: &Path, opts: &Options, duration: Option<f64>, copy: Copy) -> Vec<String> {
     let ext = opts.format.ext;
     let mut a: Vec<String> =
-        ["-hide_banner", "-nostdin", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y", "-i"].map(s).into();
+        ["-hide_banner", "-nostdin", "-loglevel", "error", "-nostats", "-stats_period", "0.1", "-progress", "pipe:1"]
+            .map(s)
+            .into();
+    a.extend(["-y", "-i"].map(s));
     a.push(input.to_string_lossy().into_owned());
     a.push("-sn".into());
     if opts.strip_metadata {
@@ -393,6 +485,11 @@ pub fn ffmpeg_args(input: &Path, output: &Path, opts: &Options, duration: Option
 
     if audio_only {
         a.push("-vn".into());
+        if copy.audio {
+            a.extend(["-c:a", "copy"].map(s));
+            a.push(output.to_string_lossy().into_owned());
+            return a;
+        }
         let codec: &[&str] = match ext {
             "mp3" => &["-c:a", "libmp3lame"],
             "m4a" => &["-c:a", "aac"],
@@ -432,6 +529,29 @@ pub fn ffmpeg_args(input: &Path, output: &Path, opts: &Options, duration: Option
         return a;
     }
 
+    let vp9 = ext == "webm";
+    if copy.video {
+        a.extend(["-c:v", "copy"].map(s));
+    } else {
+        encode_video(&mut a, opts, vp9, video_kbps);
+    }
+    if opts.drop_audio {
+        a.push("-an".into());
+    } else if copy.audio {
+        a.extend(["-c:a", "copy"].map(s));
+    } else {
+        a.extend(["-c:a".into(), if vp9 { "libopus" } else { "aac" }.into()]);
+        a.extend(["-b:a".into(), format!("{audio_kbps}k")]);
+    }
+    if matches!(ext, "mp4" | "mov") {
+        a.extend(["-movflags", "+faststart"].map(s));
+    }
+    a.push(output.to_string_lossy().into_owned());
+    a
+}
+
+/// Size, frame rate, codec and rate control for a video that is encoded.
+fn encode_video(a: &mut Vec<String>, opts: &Options, vp9: bool, kbps: Option<u32>) {
     let mut filters = Vec::new();
     if let Some(sc) = ffmpeg_scale(opts.resize) {
         filters.push(sc);
@@ -442,13 +562,15 @@ pub fn ffmpeg_args(input: &Path, output: &Path, opts: &Options, duration: Option
     if !filters.is_empty() {
         a.extend(["-vf".into(), filters.join(",")]);
     }
-    let vp9 = ext == "webm";
+    // Measured on 1080p: these take a half (H.264) and a sixth (VP9) of the
+    // time of the slower presets, for the same quality at about the same size.
     if vp9 {
-        a.extend(["-c:v", "libvpx-vp9", "-row-mt", "1", "-deadline", "good", "-cpu-used", "4"].map(s));
+        a.extend(["-c:v", "libvpx-vp9", "-row-mt", "1", "-tile-columns", "3"].map(s));
+        a.extend(["-deadline", "realtime", "-cpu-used", "8"].map(s));
     } else {
-        a.extend(["-c:v", "libx264", "-preset", "medium", "-pix_fmt", "yuv420p"].map(s));
+        a.extend(["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"].map(s));
     }
-    match video_kbps {
+    match kbps {
         Some(k) => a.extend([
             "-b:v".into(),
             format!("{k}k"),
@@ -464,17 +586,22 @@ pub fn ffmpeg_args(input: &Path, output: &Path, opts: &Options, duration: Option
             }
         }
     }
-    if opts.drop_audio {
-        a.push("-an".into());
-    } else {
-        a.extend(["-c:a".into(), if vp9 { "libopus" } else { "aac" }.into()]);
-        a.extend(["-b:a".into(), format!("{audio_kbps}k")]);
+}
+
+/// "12 s left", "3 min left", from how long `fraction` of the work took.
+/// `None` while it is too early to tell.
+pub fn time_left(elapsed: f64, fraction: f64) -> Option<String> {
+    if elapsed < 2.0 || !(0.02..1.0).contains(&fraction) {
+        return None;
     }
-    if matches!(ext, "mp4" | "mov") {
-        a.extend(["-movflags", "+faststart"].map(s));
-    }
-    a.push(output.to_string_lossy().into_owned());
-    a
+    let left = elapsed * (1.0 - fraction) / fraction;
+    Some(match left.ceil() as u64 {
+        // In steps, so the number doesn't flicker.
+        n @ 0..=10 => format!("{} s left", n.max(1)),
+        n @ 11..=55 => format!("{} s left", n.div_ceil(5) * 5),
+        n @ 56..=3569 => format!("{} min left", (n + 30) / 60),
+        n => format!("{} h {} min left", n / 3600, n % 3600 / 60),
+    })
 }
 
 /// `pdftoppm` arguments: every page as `<prefix>-N.<ext>`.
@@ -630,7 +757,7 @@ mod tests {
         let mut o = Options::new(format("mp4").unwrap());
         o.resize = Resize::Fit { w: 1281, h: 0 };
         o.fps = Some(30);
-        let a = ffmpeg_args(Path::new("/in.mkv"), Path::new("/out.mp4"), &o, None);
+        let a = ffmpeg_args(Path::new("/in.mkv"), Path::new("/out.mp4"), &o, None, Copy::default());
         let joined = a.join(" ");
         assert!(joined.contains("-vf scale='min(iw,1280)':-2,fps=30"), "{joined}");
         assert!(joined.contains("-c:v libx264") && joined.contains("-crf 22"), "{joined}");
@@ -640,12 +767,12 @@ mod tests {
         // 10 MB for 100 s, no sound: about 752 kbit/s of video.
         o.max_bytes = Some(10_000_000);
         o.drop_audio = true;
-        let a = ffmpeg_args(Path::new("/in.mkv"), Path::new("/out.mp4"), &o, Some(100.0)).join(" ");
+        let a = ffmpeg_args(Path::new("/in.mkv"), Path::new("/out.mp4"), &o, Some(100.0), Copy::default()).join(" ");
         assert!(a.contains("-b:v 752k -maxrate 1128k -bufsize 1504k") && a.contains(" -an "), "{a}");
         assert!(!a.contains("-crf"));
 
         let o = Options::new(format("webm").unwrap());
-        let a = ffmpeg_args(Path::new("/i"), Path::new("/o.webm"), &o, None).join(" ");
+        let a = ffmpeg_args(Path::new("/i"), Path::new("/o.webm"), &o, None, Copy::default()).join(" ");
         assert!(a.contains("libvpx-vp9") && a.contains("-crf 20 -b:v 0") && a.contains("-c:a libopus"), "{a}");
     }
 
@@ -653,14 +780,82 @@ mod tests {
     fn ffmpeg_audio_and_gif() {
         let mut o = Options::new(format("mp3").unwrap());
         o.max_bytes = Some(1_000_000);
-        let a = ffmpeg_args(Path::new("/s.flac"), Path::new("/o.mp3"), &o, Some(60.0)).join(" ");
+        let a = ffmpeg_args(Path::new("/s.flac"), Path::new("/o.mp3"), &o, Some(60.0), Copy::default()).join(" ");
         assert!(a.contains("-vn -c:a libmp3lame -b:a 128k"), "{a}");
         let o = Options::new(format("flac").unwrap());
-        let a = ffmpeg_args(Path::new("/s.wav"), Path::new("/o.flac"), &o, None).join(" ");
+        let a = ffmpeg_args(Path::new("/s.wav"), Path::new("/o.flac"), &o, None, Copy::default()).join(" ");
         assert!(a.ends_with("-c:a flac /o.flac"), "{a}");
         let o = Options::new(format("gif").unwrap());
-        let a = ffmpeg_args(Path::new("/v.mp4"), Path::new("/o.gif"), &o, None).join(" ");
+        let a = ffmpeg_args(Path::new("/v.mp4"), Path::new("/o.gif"), &o, None, Copy::default()).join(" ");
         assert!(a.contains("fps=12,scale='min(iw,480)':-2:flags=lanczos,split"), "{a}");
+    }
+
+    fn source(video: &[(&str, &str)], audio: &[&str]) -> Source {
+        Source {
+            duration: Some(10.0),
+            video: video.iter().map(|(c, p)| (c.to_string(), p.to_string())).collect(),
+            audio: audio.iter().map(|c| c.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn streams_that_fit_are_copied() {
+        let both = Copy { video: true, audio: true };
+        let mkv = Path::new("/in.mkv");
+        let h264 = source(&[("h264", "yuv420p")], &["aac"]);
+        let mp4 = Options::new(format("mp4").unwrap());
+        assert_eq!(copyable(mkv, &h264, &mp4), both);
+        let a = ffmpeg_args(mkv, Path::new("/o.mp4"), &mp4, None, both).join(" ");
+        assert!(a.contains("-c:v copy -c:a copy -movflags +faststart") && !a.contains("libx264"), "{a}");
+
+        // Only the stream that doesn't fit is encoded.
+        let dts = source(&[("h264", "yuv420p")], &["dts"]);
+        assert_eq!(copyable(mkv, &dts, &mp4), Copy { video: true, audio: false });
+        // HEVC and 10-bit H.264 don't play everywhere, which is what MP4 is for.
+        assert!(!copyable(mkv, &source(&[("hevc", "yuv420p")], &[]), &mp4).video);
+        assert!(!copyable(mkv, &source(&[("h264", "yuv420p10le")], &[]), &mp4).video);
+        assert_eq!(copyable(mkv, &h264, &Options::new(format("webm").unwrap())), Copy::default());
+        // The sound of a video, but not a song.
+        let m4a = Options::new(format("m4a").unwrap());
+        assert!(copyable(mkv, &h264, &m4a).audio);
+        assert!(!copyable(Path::new("/s.mka"), &source(&[], &["aac"]), &m4a).audio);
+        // An unreadable file is encoded, so FFmpeg gets to say what is wrong.
+        assert_eq!(copyable(mkv, &Source::default(), &mp4), Copy::default());
+    }
+
+    #[test]
+    fn asking_for_a_change_encodes() {
+        let src = source(&[("h264", "yuv420p")], &["aac"]);
+        let usual = Options::new(format("mp4").unwrap());
+        let video = |o: Options| copyable(Path::new("/in.mkv"), &src, &o).video;
+        assert!(video(Options { quality: 100, drop_audio: true, ..usual.clone() }));
+        assert!(!video(Options { quality: 60, ..usual.clone() }));
+        assert!(!video(Options { fps: Some(30), ..usual.clone() }));
+        assert!(!video(Options { resize: Resize::Percent(50), ..usual.clone() }));
+        assert!(!video(Options { max_bytes: Some(1), ..usual.clone() }));
+        assert!(!copyable(Path::new("/in.MP4"), &src, &usual).video, "same format");
+        assert!(!copyable(Path::new("/in.mkv"), &src, &Options { audio_kbps: 96, ..usual }).audio);
+    }
+
+    #[test]
+    fn probe_output() {
+        let json = br#"{"streams":[
+            {"codec_name":"h264","codec_type":"video","pix_fmt":"yuv420p","disposition":{"attached_pic":0}},
+            {"codec_name":"aac","codec_type":"audio","disposition":{"attached_pic":0}},
+            {"codec_name":"mjpeg","codec_type":"video","pix_fmt":"yuvj444p","disposition":{"attached_pic":1}}],
+            "format":{"duration":"10.000000"}}"#;
+        assert_eq!(parse_probe(json), source(&[("h264", "yuv420p")], &["aac"]));
+        assert_eq!(parse_probe(b""), Source::default());
+    }
+
+    #[test]
+    fn time_left_is_steady() {
+        assert_eq!(time_left(1.0, 0.5), None);
+        assert_eq!(time_left(10.0, 0.0), None);
+        assert_eq!(time_left(10.0, 0.5).as_deref(), Some("10 s left"));
+        assert_eq!(time_left(10.0, 0.2).as_deref(), Some("40 s left"));
+        assert_eq!(time_left(60.0, 0.25).as_deref(), Some("3 min left"));
+        assert_eq!(time_left(3600.0, 0.4).as_deref(), Some("1 h 30 min left"));
     }
 
     #[test]

@@ -66,6 +66,7 @@ fn fill(page: &gtk::Box, model: &gio::MenuModel, pop: &gtk::Popover, accel_of: &
             fill(&sub_page, &sub, pop, accel_of);
             let sub_pop = gtk::Popover::new();
             sub_pop.set_has_arrow(false);
+            crate::ui::motion::pop_in(&sub_pop);
             sub_pop.set_position(gtk::PositionType::Right);
             sub_pop.add_css_class("fm-menu");
             sub_pop.set_child(Some(&sub_page));
@@ -97,6 +98,7 @@ fn fill(page: &gtk::Box, model: &gio::MenuModel, pop: &gtk::Popover, accel_of: &
 /// `model` as a menu popover for a `MenuButton` (the header's main menu).
 pub fn for_button(model: &gio::Menu, accel_of: AccelOf) -> gtk::Popover {
     let pop = gtk::Popover::new();
+    crate::ui::motion::pop_in(&pop);
     pop.set_has_arrow(false);
     pop.add_css_class("fm-menu");
     let root = gtk::Box::new(gtk::Orientation::Vertical, 1);
@@ -109,6 +111,7 @@ pub fn for_button(model: &gio::Menu, accel_of: AccelOf) -> gtk::Popover {
 /// Show `model` as a popover on `parent`, anchored at `at`.
 pub fn popup(parent: &gtk::Widget, model: &gio::Menu, at: gtk::gdk::Rectangle, accel_of: AccelOf) {
     let pop = gtk::Popover::new();
+    crate::ui::motion::pop_in(&pop);
     pop.set_has_arrow(false);
     pop.set_halign(gtk::Align::Start);
     pop.add_css_class("fm-menu");

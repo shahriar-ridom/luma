@@ -19,17 +19,39 @@
    Radii: 8 small chips, 10 controls and rows, 14 cards, 20 sheets.       */
 
 /* ── Motion ──────────────────────────────────────────────────────────── */
+/* One ease for everything that moves; 100-140ms for colour, 200-260ms for
+   movement. Only transform, opacity and colour change, never layout. GTK
+   skips all of it when the desktop turns animations off.
+
+   fm-play-* come twice: ui/motion.rs switches between the two to play one
+   again, as GTK restarts an animation only when its name changes. */
 @keyframes fm-rise      { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-@keyframes fm-slide-fwd { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
-@keyframes fm-slide-back{ from { opacity: 0; transform: translateX(-14px);} to { opacity: 1; transform: none; } }
 @keyframes fm-fade      { from { opacity: 0; } to { opacity: 1; } }
 @keyframes fm-pulse     { 0%, 100% { opacity: 1; } 50% { opacity: 0.45; } }
 @keyframes fm-island-swap { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fm-fwd-a { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+@keyframes fm-fwd-b { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: none; } }
+@keyframes fm-back-a { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: none; } }
+@keyframes fm-back-b { from { opacity: 0; transform: translateX(-14px); } to { opacity: 1; transform: none; } }
+@keyframes fm-fade-a { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fm-fade-b { from { opacity: 0; } to { opacity: 1; } }
+@keyframes fm-pop-a { from { opacity: 0; transform: translateY(-6px) scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes fm-pop-b { from { opacity: 0; transform: translateY(-6px) scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes fm-shake-a { 0%, 100% { transform: none; } 20%, 60% { transform: translateX(-5px); } 40%, 80% { transform: translateX(5px); } }
+@keyframes fm-shake-b { 0%, 100% { transform: none; } 20%, 60% { transform: translateX(-5px); } 40%, 80% { transform: translateX(5px); } }
 
 .fm-sheet.fm-intro { animation: fm-rise 260ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-.fm-nav-fwd  { animation: fm-slide-fwd  200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-.fm-nav-back { animation: fm-slide-back 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
-.fm-nav-fade { animation: fm-fade 120ms ease-out both; }
+.fm-play-fwd-a { animation: fm-fwd-a 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.fm-play-fwd-b { animation: fm-fwd-b 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.fm-play-back-a { animation: fm-back-a 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.fm-play-back-b { animation: fm-back-b 240ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.fm-play-fade-a { animation: fm-fade-a 140ms ease-out both; }
+.fm-play-fade-b { animation: fm-fade-b 140ms ease-out both; }
+popover.fm-play-pop-a > contents { animation: fm-pop-a 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+popover.fm-play-pop-b > contents { animation: fm-pop-b 200ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.fm-play-shake-a { animation: fm-shake-a 260ms ease-out both; }
+.fm-play-shake-b { animation: fm-shake-b 260ms ease-out both; }
+.fm-crumb-current, .fm-empty { animation: fm-fade 180ms ease-out both; }
 
 /* ── Backdrop (its glows live in the palettes) ───────────────────────── */
 window.fm-window { color: @ink; background-color: @wash; }
@@ -58,7 +80,15 @@ statuspage .title { color: @ink; }
 statuspage .description { color: @ink_2; }
 
 /* ── Buttons ─────────────────────────────────────────────────────────── */
-button { border-radius: 10px; transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease; }
+button {
+  border-radius: 10px;
+  transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease, opacity 140ms ease,
+              transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* Pressed, a control gives a little under the finger and eases back. */
+button:active:not(:disabled) { transform: scale(0.96); }
+/* Full-width rows would visibly shrink at the edges: they only tint. */
+popover.fm-menu button:active, button.fm-recent-row:active, columnview.fm-list > header > button:active { transform: none; }
 button.circular { border-radius: 999px; }
 
 /* Raised: a frosted pill. */
@@ -135,6 +165,7 @@ entry, spinbutton, passwordentry, textview, dropdown > button {
   background-color: @field; color: @ink; caret-color: @accent; border: 1px solid @rim; border-radius: 10px;
   box-shadow: 0 0 0 1px @line, inset 0 1px 2px alpha(@shadow, 0.08);
 }
+entry, spinbutton, passwordentry { transition: background-color 140ms ease, box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1); }
 entry:focus-within, spinbutton:focus-within, passwordentry:focus-within { background-color: @field_focus; box-shadow: 0 0 0 2px alpha(@accent, 0.7); }
 entry.error { box-shadow: 0 0 0 2px @error_ring; }
 entry placeholder, entry > text > placeholder { color: @ink_3; opacity: 1; }
@@ -256,7 +287,7 @@ scrolledwindow.fm-sidebar > viewport > list { padding: 4px 0 8px 0; }
 }
 .fm-split.fm-solo .fm-sheet { margin-left: 16px; }
 .fm-sidebar, .fm-sidebar list { background-color: transparent; }
-.fm-sidebar row { border-radius: 10px; margin: 1px 10px; padding: 0 6px; min-height: 36px; color: @ink; transition: background-color 120ms ease; }
+.fm-sidebar row { border-radius: 10px; margin: 1px 10px; padding: 0 6px; min-height: 36px; color: @ink; transition: background-color 140ms ease, color 140ms ease; }
 .fm-sidebar row:hover { background-color: @hover_tint; }
 .fm-sidebar row:selected { background-color: @tint; color: @accent_text; font-weight: 600; box-shadow: none; }
 .fm-sidebar row image { color: @ink_2; }
@@ -265,7 +296,7 @@ scrolledwindow.fm-sidebar > viewport > list { padding: 4px 0 8px 0; }
 
 /* ── Tabs: chips inside the sheet; the active one is lifted ───────────── */
 tabbar.fm-tabbar > revealer > box { background-color: transparent; box-shadow: none; border: none; padding: 8px 10px 0 10px; }
-tabbar.fm-tabbar tab { background: transparent; color: @ink_2; border-radius: 10px; min-height: 30px; margin: 0 2px; transition: background-color 120ms ease; }
+tabbar.fm-tabbar tab { background: transparent; color: @ink_2; border-radius: 10px; min-height: 30px; margin: 0 2px; transition: background-color 140ms ease, color 140ms ease, box-shadow 200ms ease; }
 tabbar.fm-tabbar tab:hover { background-color: @hover_tint; }
 tabbar.fm-tabbar tab:selected { background-color: @seg_on; color: @ink; box-shadow: 0 0 0 1px @line, inset 0 1px 0 @rim, 0 3px 8px -3px alpha(@shadow, 0.3); }
 /* Chips need no dividers between them. */
@@ -283,8 +314,9 @@ tabbar.fm-tabbar tab button.tab-close-button:hover { color: @ink; background-col
 .fm-crumbs .fm-crumb-current:hover { color: @accent_text; background-color: @tint_hi; }
 .fm-crumb-sep { color: @ink_3; margin: 0 1px; }
 .fm-crumb-scroll undershoot.left { background-image: linear-gradient(to right, @sheet_solid, alpha(@sheet_solid, 0)); background-size: 20px 100%; background-repeat: no-repeat; }
-.pane-pathbar entry { border-radius: 8px; }
-.fm-status { color: @ink_2; font-size: 0.9em; }
+/* Room for the focus glow: the stack around the entry clips it. */
+.pane-pathbar entry { border-radius: 8px; margin: 2px; min-height: 28px; }
+.fm-status { color: @ink_2; font-size: 0.9em; transition: color 140ms ease; }
 /* A selection is the one status the accent speaks for. */
 .fm-status.fm-status-sel { color: @accent_text; font-weight: 600; }
 .pane-active .pane-pathbar { box-shadow: inset 0 -2px 0 alpha(@accent, 0.55); border-bottom-color: transparent; }
@@ -300,7 +332,7 @@ columnview.fm-list > header > button:not(.flat):not(.suggested-action):not(.dest
 columnview.fm-list > header > button:not(.flat):hover { color: @ink; background-color: @hover_tint; background-image: none; }
 columnview.fm-list > header separator { background: transparent; min-width: 0; }
 columnview.fm-list > listview { background: transparent; }
-columnview.fm-list row, listview.fm-miller row { border-radius: 10px; margin: 1px 8px; min-height: 36px; color: @ink; transition: background-color 100ms ease; }
+columnview.fm-list row, listview.fm-miller row { border-radius: 10px; margin: 1px 8px; min-height: 36px; color: @ink; transition: background-color 120ms ease, box-shadow 120ms ease; }
 columnview.fm-list row cell { padding: 0 10px; font-feature-settings: "tnum"; }
 columnview.fm-list row:hover, listview.fm-miller row:hover { background-color: @hover_tint; }
 columnview.fm-list row:selected, listview.fm-miller row:selected { background-color: @select_tint; color: @accent_text; box-shadow: inset 0 0 0 1px @select_edge; }
@@ -309,16 +341,17 @@ columnview.fm-list row:selected label, listview.fm-miller row:selected label { c
 columnview.fm-list row image { -gtk-icon-size: 20px; }
 
 gridview.fm-grid { padding: 10px 14px; }
-gridview.fm-grid > child { border-radius: 14px; margin: 3px; padding: 6px 4px; color: @ink; transition: background-color 100ms ease; }
+gridview.fm-grid > child { border-radius: 14px; margin: 3px; padding: 6px 4px; color: @ink; transition: background-color 120ms ease, box-shadow 120ms ease; }
 gridview.fm-grid > child:hover { background-color: @hover_tint; box-shadow: inset 0 0 0 1px @line; }
 gridview.fm-grid > child:selected { background-color: @select_tint; color: @accent_text; box-shadow: inset 0 0 0 1px @select_edge; }
 gridview.fm-grid > child:selected:hover { background-color: @select_hover; }
 gridview.fm-grid > child:selected label { color: @accent_text; }
 .fm-grid-item label { font-size: 0.95em; }
-.fm-thumb { border-radius: 10px; }
+.fm-thumb { border-radius: 10px; transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1); }
+gridview.fm-grid > child:active .fm-thumb { transform: scale(0.95); }
 
 listview.fm-strip { padding: 8px 10px; }
-listview.fm-strip > row { border-radius: 12px; padding: 2px; margin: 0 2px; }
+listview.fm-strip > row { border-radius: 12px; padding: 2px; margin: 0 2px; transition: background-color 120ms ease, box-shadow 160ms ease; }
 listview.fm-strip > row:hover { background-color: @hover_tint; }
 listview.fm-strip > row:selected { background-color: transparent; box-shadow: inset 0 0 0 2px @accent; }
 
@@ -402,6 +435,13 @@ popover.fm-wheel button.fm-wheel-core:active { background-color: @select_hover; 
 .fm-update button.fm-update-skip:hover { color: @ink; background-color: @hover_tint; }
 
 /* ── Drag and drop ───────────────────────────────────────────────────── */
+/* Folders suggested under the path entry. */
+.fm-paths { background: none; }
+.fm-paths > row { border-radius: 10px; min-height: 32px; padding: 0 10px; color: @ink; transition: background-color 100ms ease; }
+.fm-paths > row:hover { background-color: @hover_tint; }
+.fm-paths > row:selected { background-color: @select_tint; color: @accent_text; }
+.fm-paths image { color: @ink_2; }
+
 .drop-hover { background-color: @select_tint; border-radius: 12px; box-shadow: inset 0 0 0 2px alpha(@accent, 0.8); }
 
 /* ── Quick Look, preview, gallery ────────────────────────────────────── */

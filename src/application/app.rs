@@ -54,6 +54,8 @@ pub fn run() -> glib::ExitCode {
         setup_display();
         crate::application::icons::apply(&ready(&opening).prefs.icon_pack.borrow());
         crate::application::icons::sync_app_icon();
+        // Reads and writes small files: off the main thread.
+        drop(gio::spawn_blocking(crate::services::default_fm::refresh_services));
         // So the first Share menu already knows the phones in reach.
         crate::integrations::share::refresh_devices();
     });

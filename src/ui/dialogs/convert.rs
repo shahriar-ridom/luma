@@ -140,7 +140,6 @@ pub fn show(parent: &gtk::Window, setup: Setup, on_go: Rc<dyn Fn(Options, Option
     quality.connect_value_changed(move |s| set_q(s.value()));
     let quality_row = adw::ActionRow::new();
     quality_row.set_title("Quality");
-    quality_row.set_subtitle("Lower makes smaller files");
     quality_row.add_suffix(&quality);
     quality_row.add_suffix(&qval);
 
@@ -286,6 +285,11 @@ pub fn show(parent: &gtk::Window, setup: Setup, on_go: Rc<dyn Fn(Options, Option
             width.set_subtitle(if fit { "Pixels, 0 for any" } else { "Pixels" });
             height.set_subtitle(if fit { "Pixels, 0 for any" } else { "Pixels" });
             quality_row.set_visible(k.quality);
+            quality_row.set_subtitle(if k.video {
+                "85% or more keeps the original picture when the format can hold it, which is also the fastest"
+            } else {
+                "Lower makes smaller files"
+            });
             audio.set_visible(k.audio_rate);
             limit.set_visible(k.max_size);
             audio.set_sensitive(!(k.video && mute.is_active()));

@@ -56,4 +56,5 @@ trigger while you are typing in a text box.
 
 Fixed keys: in the convert wheel, <kbd>1</kbd>–<kbd>8</kbd> pick a format;
 <kbd>Enter</kbd> opens (folders navigate, archives extract); in Quick Look, <kbd>Space</kbd>/<kbd>Esc</kbd> close,
-arrows move, <kbd>Enter</kbd> opens; in the gallery <kbd>←</kbd>/<kbd>→</kbd> step.
+arrows move, <kbd>Enter</kbd> opens; in the path field, <kbd>↑</kbd>/<kbd>↓</kbd> choose a suggestion,
+<kbd>Tab</kbd> completes it and <kbd>Esc</kbd> leaves; in the gallery <kbd>←</kbd>/<kbd>→</kbd> step.

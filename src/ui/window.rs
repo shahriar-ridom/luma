@@ -317,6 +317,7 @@ impl WinCtl {
         opts.append(&hidden_btn);
         let opts_pop = gtk::Popover::new();
         opts_pop.set_child(Some(&opts));
+        crate::ui::motion::pop_in(&opts_pop);
         options_btn.set_popover(Some(&opts_pop));
 
         let recent_btn = gtk::MenuButton::new();
@@ -439,6 +440,7 @@ impl WinCtl {
             glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || i.remove_css_class("fm-intro"));
         });
 
+        crate::ui::motion::smooth_scroll(win);
         let quick_look = QuickLook::new(win.upcast_ref());
         split.set_content(Some(&content));
         split.set_sidebar_width_fraction(0.2);
